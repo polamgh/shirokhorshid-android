@@ -37,11 +37,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.content.PermissionChecker
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import net.grandcentrix.tray.AppPreferences
 import com.psiphon3.azadi.*
@@ -65,9 +68,15 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
     private lateinit var persistentTrafficStatsStore: PersistentTrafficStatsStore
     private var invalidProxySettingsToast: Toast? = null
     private var upstreamProxyErrorAlertDialog: AlertDialog? = null
+    /** The in-flight connect chain, so a disconnect tap can cancel it. */
+    private var connectJob: Job? = null
 
     companion object {
         const val REQUEST_CODE_PERMISSIONS = 103
+
+        /** Set right before the activity is recreated for a language change; survives the recreate. */
+        @Volatile
+        private var skipSplashAfterLanguageChange = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,6 +90,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
         multiProcessPreferences = AppPreferences(this)
         azadiSettingsStore = AzadiSettingsStore(this)
         TunnelStatisticsStore.init(this)
+        StatsHistoryStore.init(this)
         connectionCoordinator = ConnectionCoordinator(
             context = this,
             settingsStore = azadiSettingsStore,
@@ -144,11 +154,27 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                     mutableStateOf(
                         when {
                             !initialSettings.hasChosenLanguage -> LaunchPhase.LANGUAGE
+                            // Like iOS: no splash right after picking a language (first install or
+                            // a language change in Settings, both of which recreate the activity).
+                            skipSplashAfterLanguageChange -> {
+                                skipSplashAfterLanguageChange = false
+                                if (!initialSettings.hasCompletedOnboarding) LaunchPhase.ONBOARDING
+                                else LaunchPhase.DONE
+                            }
                             else -> LaunchPhase.SPLASH
                         }
                     )
                 }
                 var showDisclaimer by remember { mutableStateOf(false) }
+                var showOutsideIranDonationSheet by remember { mutableStateOf(false) }
+                // The user's own network location, captured only while the VPN is off (iOS OriginGeoLookup).
+                var originGeo by remember { mutableStateOf<PublicGeoInfo?>(null) }
+                var originCapturedAt by remember { mutableLongStateOf(0L) }
+                val originCountryCode = originGeo?.countryCode?.takeIf { it.length == 2 }
+                var originGeoJob by remember { mutableStateOf<Job?>(null) }
+                val supportPurchaseState by remember {
+                    SupportStoreManager.getInstance(applicationContext).purchaseState
+                }.collectAsState()
 
                 val connectionUi by connectionCoordinator.uiState.collectAsState()
                 val findBestState by findBestController.state.collectAsState()
@@ -167,6 +193,10 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                 var ipAddress by remember { mutableStateOf("—") }
                 var connectedCity by remember { mutableStateOf("") }
                 var connectedCountry by remember { mutableStateOf("") }
+                var connectedCountryCode by remember { mutableStateOf("") }
+                var connectedCoordinate by remember { mutableStateOf<MapCoordinate?>(null) }
+                var connectingSince by remember { mutableLongStateOf(0L) }
+                var showSlowConnectionHelp by remember { mutableStateOf(false) }
                 var durationText by remember { mutableStateOf("00:00:00") }
 
                 val selectedRegionCode = azadiSettings.egressRegion.ifEmpty { PsiphonConstants.REGION_CODE_ANY }
@@ -181,14 +211,37 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                 val dataStats = dataStatsState.value ?: 0L
 
                 val baseStatus = deriveConnectionStatus(tunnelState)
-                val connectionStatus = if (!connectionUi.errorMessage.isNullOrBlank() && baseStatus == VpnConnectionStatus.DISCONNECTED) {
-                    VpnConnectionStatus.ERROR
-                } else baseStatus
+                val connectionStatus = when {
+                    // Between serial fallback attempts the service is briefly down: stay on "Connecting".
+                    connectionUi.connectInProgress && baseStatus != VpnConnectionStatus.WAITING_FOR_NETWORK ->
+                        VpnConnectionStatus.CONNECTING
+                    !connectionUi.errorMessage.isNullOrBlank() && baseStatus == VpnConnectionStatus.DISCONNECTED ->
+                        VpnConnectionStatus.ERROR
+                    else -> baseStatus
+                }
 
                 var geoLookupAttempt by remember { mutableIntStateOf(0) }
 
                 LaunchedEffect(connectionStatus) {
                     TunnelStatisticsStore.reload(this@MainActivity)
+                }
+
+                LaunchedEffect(connectionStatus) {
+                    val stale = System.currentTimeMillis() - originCapturedAt > 60_000L
+                    if ((connectionStatus == VpnConnectionStatus.DISCONNECTED ||
+                            connectionStatus == VpnConnectionStatus.ERROR) && (originGeo == null || stale)
+                    ) {
+                        if (originGeoJob?.isActive != true) {
+                            originGeoJob = scope.launch {
+                                val geo = withContext(Dispatchers.IO) { PublicGeoLookup.lookup() }
+                                // Ignore a result that may have travelled through a tunnel started meanwhile.
+                                if (geo.isUsable() && !awaitTunnelState().isRunning) {
+                                    originGeo = geo
+                                    originCapturedAt = System.currentTimeMillis()
+                                }
+                            }
+                        }
+                    }
                 }
 
                 val isConnected = connectionStatus == VpnConnectionStatus.CONNECTED
@@ -210,9 +263,15 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                         ipAddress = "—"
                         connectedCity = ""
                         connectedCountry = ""
+                        connectedCountryCode = ""
+                        connectedCoordinate = null
                         geoLookupAttempt = 0
                         return@LaunchedEffect
                     }
+
+                    quality?.countryCode?.takeIf { it.length == 2 }?.let { connectedCountryCode = it }
+                    WorldMapLocations.resolve(quality?.latitude, quality?.longitude, quality?.countryCode)
+                        ?.let { connectedCoordinate = it }
 
                     quality?.publicIp?.takeIf { it.isNotBlank() && it != "—" }?.let { ipAddress = it }
                     quality?.city?.takeIf { it.isNotBlank() }?.let { connectedCity = it }
@@ -220,7 +279,8 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
 
                     val needsGeo = ipAddress == "—" ||
                         connectedCity.isBlank() ||
-                        connectedCountry.isBlank()
+                        connectedCountry.isBlank() ||
+                        connectedCoordinate == null
                     if (!needsGeo) return@LaunchedEffect
 
                     delay(1200L + geoLookupAttempt * 1500L)
@@ -229,11 +289,20 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                     if (geo.ip.isNotBlank() && geo.ip != "—") ipAddress = geo.ip
                     if (geo.city.isNotBlank()) connectedCity = geo.city
                     if (geo.countryName.isNotBlank()) connectedCountry = geo.countryName
+                    if (geo.countryCode.length == 2) connectedCountryCode = geo.countryCode
+                    WorldMapLocations.resolve(geo.latitude, geo.longitude, geo.countryCode)
+                        ?.let { connectedCoordinate = it }
 
                     if ((connectedCity.isBlank() || connectedCountry.isBlank()) && geo.isUsable()) {
                         val enriched = withContext(Dispatchers.IO) { PublicGeoLookup.lookupByIp(geo.ip) }
                         if (enriched.city.isNotBlank()) connectedCity = enriched.city
                         if (enriched.countryName.isNotBlank()) connectedCountry = enriched.countryName
+                        if (enriched.countryCode.length == 2) connectedCountryCode = enriched.countryCode
+                        if (connectedCoordinate == null) {
+                            connectedCoordinate = WorldMapLocations.resolve(
+                                enriched.latitude, enriched.longitude, enriched.countryCode
+                            )
+                        }
                     }
 
                     if ((connectedCity.isBlank() || connectedCountry.isBlank()) && geoLookupAttempt < 2) {
@@ -272,49 +341,46 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                     null
                 }
 
+                val recoveryIndex = connectionUi.fallbackStepIndex
                 val statusMessage = when {
+                    connectionStatus == VpnConnectionStatus.CONNECTING && recoveryIndex > 1 ->
+                        stringResource(R.string.ios_smart_recovery_working) +
+                            " ($recoveryIndex/${connectionUi.fallbackStepTotal})"
                     showConduitCard &&
                         connectionStatus == VpnConnectionStatus.CONNECTING &&
                         tunnelStats.conduitStatusLine.isNotEmpty() ->
                         tunnelStats.conduitStatusLine
+                    connectionStatus == VpnConnectionStatus.CONNECTED && azadiSettings.proxyOnlyModeEnabled ->
+                        stringResource(R.string.ios_proxy_only_status_connected)
                     connectionStatus == VpnConnectionStatus.CONNECTED ->
-                        stringResource(R.string.dashboard_connected)
+                        stringResource(R.string.ios_connected)
                     connectionStatus == VpnConnectionStatus.CONNECTING ->
-                        stringResource(R.string.dashboard_connecting)
+                        stringResource(R.string.ios_connecting)
                     connectionStatus == VpnConnectionStatus.WAITING_FOR_NETWORK ->
                         stringResource(R.string.waiting_for_network_connectivity)
                     connectionStatus == VpnConnectionStatus.WAITING ->
                         stringResource(R.string.waiting)
                     connectionStatus == VpnConnectionStatus.ERROR ->
-                        stringResource(R.string.azadi_status_error)
-                    else -> stringResource(R.string.dashboard_disconnected)
+                        stringResource(
+                            if (connectionUi.errorKind == ConnectionErrorKind.NO_CONFIG) R.string.ios_setup_required
+                            else R.string.ios_failed
+                        )
+                    else -> stringResource(R.string.ios_disconnected)
                 }
 
-                val trafficStats = remember(connectionStatus, dataStats, ipAddress, connectedCity, connectedCountry, lifetimeDownload, lifetimeUpload) {
-                    if (connectionStatus == VpnConnectionStatus.CONNECTED) {
-                        TrafficStats(
-                            downloadSpeed = Utils.byteCountToDisplaySize(TunnelServiceInteractor.lastDownloadSpeedBytes, true) + "/s",
-                            uploadSpeed = Utils.byteCountToDisplaySize(TunnelServiceInteractor.lastUploadSpeedBytes, true) + "/s",
-                            totalDownload = Utils.byteCountToDisplaySize(lifetimeDownload, false),
-                            totalUpload = Utils.byteCountToDisplaySize(lifetimeUpload, false),
-                            ipAddress = ipAddress,
-                            connectedCountry = connectedCountry
-                        )
+                // Slow-connection hint after 20 s of connecting (35 s for CDN fronting), as on iOS.
+                LaunchedEffect(connectionStatus, protocolSelection) {
+                    if (connectionStatus == VpnConnectionStatus.CONNECTING) {
+                        if (connectingSince == 0L) connectingSince = System.currentTimeMillis()
+                        val threshold = if (protocolSelection == "cdn_fronting") 35_000L else 20_000L
+                        val remaining = threshold - (System.currentTimeMillis() - connectingSince)
+                        if (remaining > 0) delay(remaining)
+                        if (!showSlowConnectionHelp) AzadiEventLogger.logSync("SLOW_CONNECTION_HELP_SHOWN")
+                        showSlowConnectionHelp = true
                     } else {
-                        TrafficStats(
-                            downloadSpeed = "0 B/s",
-                            uploadSpeed = "0 B/s",
-                            totalDownload = Utils.byteCountToDisplaySize(lifetimeDownload, false),
-                            totalUpload = Utils.byteCountToDisplaySize(lifetimeUpload, false),
-                            ipAddress = "—",
-                            connectedCountry = ""
-                        )
+                        connectingSince = 0L
+                        showSlowConnectionHelp = false
                     }
-                }
-
-                val savedBest = findBestController.loadSavedBest()
-                val savedBestLabel = savedBest?.let {
-                    "${it.protocol} @ ${it.region} · ${"%.1f".format(it.speedMbps)} Mbps"
                 }
 
                 LaunchedEffect(connectionStatus) {
@@ -347,18 +413,55 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                 LaunchedEffect(connectionStatus) {
                     if (connectionStatus == VpnConnectionStatus.CONNECTED) {
                         connectionCoordinator.refreshPing()
+                        StatsHistoryStore.recordLatency(connectionCoordinator.uiState.value.pingMs)
                         while (true) {
-                            delay(5000)
+                            delay(3000)
                             connectionCoordinator.refreshPing()
+                            StatsHistoryStore.recordLatency(connectionCoordinator.uiState.value.pingMs)
                         }
+                    }
+                }
+
+                // Stats tab sampling: once per second, like the iOS StatsHistoryStore.
+                val statsSnapshot by StatsHistoryStore.state.collectAsState()
+                val latestStatus by rememberUpdatedState(connectionStatus)
+                val latestDown by rememberUpdatedState(lifetimeDownload)
+                val latestUp by rememberUpdatedState(lifetimeUpload)
+                val latestProtocol by rememberUpdatedState(tunnelStats.connectedTunnelProtocol)
+                val latestCountry by rememberUpdatedState(connectedCountryCode)
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        val status = when (latestStatus) {
+                            VpnConnectionStatus.CONNECTED -> StatsStatus.CONNECTED
+                            VpnConnectionStatus.CONNECTING,
+                            VpnConnectionStatus.WAITING_FOR_NETWORK -> StatsStatus.CONNECTING
+                            VpnConnectionStatus.ERROR -> StatsStatus.ERROR
+                            // WAITING is "state unknown yet": do not close an open session on it.
+                            VpnConnectionStatus.WAITING -> null
+                            VpnConnectionStatus.DISCONNECTED -> StatsStatus.DISCONNECTED
+                        }
+                        if (status != null) {
+                            val sessionSeconds = if (status == StatsStatus.CONNECTED) {
+                                DataTransferStats.getDataTransferStatsForUI().elapsedTime / 1000
+                            } else 0L
+                            StatsHistoryStore.tick(
+                                newStatus = status,
+                                lifetimeDown = latestDown,
+                                lifetimeUp = latestUp,
+                                sessionSeconds = sessionSeconds,
+                                tunnelProtocol = latestProtocol,
+                                countryCode = latestCountry
+                            )
+                        }
+                        delay(1000)
                     }
                 }
 
                 LaunchedEffect(connectionStatus, dataStats) {
                     if (connectionStatus == VpnConnectionStatus.CONNECTED) {
                         while (true) {
-                            durationText = Utils.elapsedTimeToDisplay(
-                                DataTransferStats.getDataTransferStatsForUI().elapsedTime
+                            durationText = AzadiFormat.duration(
+                                DataTransferStats.getDataTransferStatsForUI().elapsedTime / 1000
                             )
                             delay(1000)
                         }
@@ -374,7 +477,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                     ) {
                         delay(1500)
                         if (azadiSettings.hasAcceptedConnectionDisclaimer) {
-                            scope.launch { performConnect() }
+                            launchConnect()
                         }
                     }
                 }
@@ -385,9 +488,13 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                         delay(5000)
                         val state = tunnelStateState.value ?: continue
                         if (state.isRunning && state.connectionData()?.isConnected != true) continue
-                        if (!state.isRunning && baseStatus == VpnConnectionStatus.CONNECTED) {
+                        if (!state.isRunning && baseStatus == VpnConnectionStatus.CONNECTED &&
+                            connectJob?.isActive != true
+                        ) {
                             AzadiEventLogger.logSync("AUTO_RECONNECT_TRIGGERED")
-                            val ok = performConnect()
+                            val job = launchConnect()
+                            job.join()
+                            val ok = awaitTunnelState().isRunning
                             if (ok) AzadiEventLogger.logSync("AUTO_RECONNECT_SUCCESS")
                             else AzadiEventLogger.logSync("AUTO_RECONNECT_FAILED")
                         }
@@ -398,9 +505,43 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                         settingsDestination != SettingsDestination.LOGS
 
                 val inLaunchFlow = launchPhase != LaunchPhase.DONE
+                // iOS keeps the dashboard rendered under the splash, which then fades away.
+                val contentHidden = launchPhase == LaunchPhase.LANGUAGE || launchPhase == LaunchPhase.ONBOARDING
 
                 val showBottomNav = !showSettingsSubScreen && settingsDestination != SettingsDestination.LOGS &&
-                        !inLaunchFlow
+                        !inLaunchFlow && !showOutsideIranDonationSheet
+
+                fun handleConnectOrToggle() {
+                    scope.launch {
+                        val isCurrentlyDisconnected =
+                            connectionStatus == VpnConnectionStatus.DISCONNECTED ||
+                                connectionStatus == VpnConnectionStatus.ERROR
+                        if (!isCurrentlyDisconnected) {
+                            toggleTunnel()
+                            return@launch
+                        }
+                        if (originGeo == null) {
+                            withTimeoutOrNull(1500L) {
+                                val runningJob = originGeoJob
+                                if (runningJob != null && runningJob.isActive) {
+                                    runningJob.join()
+                                } else {
+                                    val geo = withContext(Dispatchers.IO) { PublicGeoLookup.lookup() }
+                                    if (geo.isUsable()) {
+                                        originGeo = geo
+                                        originCapturedAt = System.currentTimeMillis()
+                                    }
+                                }
+                            }
+                        }
+                        val promptCode = originGeo?.countryCode?.takeIf { it.length == 2 }
+                        if (OutsideIranDonationPolicy.shouldPrompt(promptCode, supportPurchaseState)) {
+                            showOutsideIranDonationSheet = true
+                        } else {
+                            toggleTunnel()
+                        }
+                    }
+                }
 
                 val context = LocalContext.current
                 var pendingExit by remember { mutableStateOf(false) }
@@ -413,7 +554,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                 }
 
                 BackHandler(
-                    enabled = !inLaunchFlow && !showDisclaimer
+                    enabled = !inLaunchFlow && !showDisclaimer && !showOutsideIranDonationSheet
                 ) {
                     when {
                         settingsDestination == SettingsDestination.LOGS -> {
@@ -422,7 +563,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                         settingsDestination != SettingsDestination.ROOT -> {
                             settingsDestination = SettingsDestination.ROOT
                         }
-                        currentTab == 1 -> {
+                        currentTab != 0 -> {
                             currentTab = 0
                             settingsDestination = SettingsDestination.ROOT
                         }
@@ -459,67 +600,75 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                                         tunnelState,
                                         connectionUi
                                     )
-                                    copyToClipboard(report)
-                                    Toast.makeText(this@MainActivity, R.string.azadi_export_debug, Toast.LENGTH_SHORT).show()
+                                    shareDebugReport(report)
                                 }
                             )
                             settingsDestination == SettingsDestination.SUPPORT -> AzadiSupportScreen(
                                 onBack = { settingsDestination = SettingsDestination.ROOT }
                             )
-                            currentTab == 0 && !inLaunchFlow -> MainScreen(
-                                connectionStatus = connectionStatus,
-                                statusMessage = statusMessage,
-                                selectedRegionCode = selectedRegionCode,
-                                connectedLocationLine = connectedLocationLine,
-                                regionHintLine = regionHintLine,
-                                durationText = durationText,
-                                connectedProtocol = displayProtocol,
-                                pingMs = connectionUi.pingMs,
-                                errorMessage = connectionUi.errorMessage,
-                                diagnosticsSummary = connectionUi.diagnosticsSummary,
-                                leakSummary = connectionUi.leakSummary,
-                                proxyOnlyAddress = connectionUi.proxyOnlyAddress,
-                                conduitStatusLine = tunnelStats.conduitStatusLine,
-                                conduitStatusHistory = tunnelStats.conduitStatusHistory,
-                                showConduitCard = showConduitCard,
-                                findBestRunning = findBestState.running,
-                                findBestProgress = findBestState.progress,
-                                savedBestLabel = savedBestLabel,
+                            currentTab == 0 && !contentHidden -> DashboardScreen(
+                                state = DashboardUiState(
+                                    status = connectionStatus,
+                                    statusText = statusMessage,
+                                    durationText = durationText,
+                                    connectedProtocol = displayProtocol,
+                                    protocolSelection = protocolSelection,
+                                    beastMode = azadiSettings.beastModeEnabled,
+                                    conduitAllowed = remember { azadiSettingsStore.conduitConnectAllowed() },
+                                    selectedRegionCode = selectedRegionCode,
+                                    pingMs = connectionUi.pingMs,
+                                    downloadSpeedBytes = if (isConnected) TunnelServiceInteractor.lastDownloadSpeedBytes else 0L,
+                                    uploadSpeedBytes = if (isConnected) TunnelServiceInteractor.lastUploadSpeedBytes else 0L,
+                                    totalDownloadBytes = lifetimeDownload,
+                                    totalUploadBytes = lifetimeUpload,
+                                    publicIp = ipAddress,
+                                    originIp = originGeo?.ip,
+                                    originCountryCode = originCountryCode,
+                                    originCoordinate = originGeo?.let {
+                                        WorldMapLocations.resolve(it.latitude, it.longitude, it.countryCode)
+                                    },
+                                    destinationCoordinate = connectedCoordinate,
+                                    destinationCountryCode = connectedCountryCode.takeIf { it.length == 2 },
+                                    egressLocation = connectedLocationLine,
+                                    errorKind = connectionUi.errorKind,
+                                    errorMessage = connectionUi.errorMessage,
+                                    configMissing = remember { !azadiSettingsStore.hasActivePsiphonConfig() },
+                                    showSlowConnectionHelp = showSlowConnectionHelp,
+                                    proxyOnlyEnabled = azadiSettings.proxyOnlyModeEnabled,
+                                    proxyOnlyAddress = connectionUi.proxyOnlyAddress,
+                                    showConduit = showConduitCard,
+                                    conduitStatusLine = tunnelStats.conduitStatusLine,
+                                    conduitStatusHistory = tunnelStats.conduitStatusHistory,
+                                    quality = connectionUi.qualityReport,
+                                    leakSummary = connectionUi.leakSummary,
+                                    fallbackStepLabel = connectionUi.fallbackStepLabel
+                                ),
                                 onToggleClick = {
                                     if (!azadiSettings.hasAcceptedConnectionDisclaimer) {
                                         AzadiEventLogger.logSync("DISCLAIMER_PRESENTED")
                                         showDisclaimer = true
                                     } else {
-                                        scope.launch { toggleTunnel() }
+                                        handleConnectOrToggle()
                                     }
+                                },
+                                onProtocolSelected = { selection ->
+                                    // Like iOS: saved for the next connect, no reconnect.
+                                    val updated = azadiSettingsStore.updateAppSettings(
+                                        azadiSettingsStore.load().copy(protocolSelection = selection),
+                                        "dashboard_protocol_selection"
+                                    )
+                                    azadiSettings = updated
+                                    FirebaseAnalyticsManager.logConnectionModeSelected(selection)
                                 },
                                 onRegionSelected = { regionCode ->
                                     onRegionSelected(regionCode)
                                     azadiSettings = azadiSettings.copy(egressRegion = regionCode)
                                 },
-                                onRefreshPing = { scope.launch { connectionCoordinator.refreshPing() } },
-                                onFindBestClick = {
-                                    scope.launch {
-                                        findBestController.runScan(
-                                            minSpeedMbps = 2,
-                                            conduitAllowed = azadiSettingsStore.conduitConnectAllowed(),
-                                            startTunnel = { startTunnelForConnect() },
-                                            stopTunnel = { getTunnelServiceInteractor().stopTunnelService(this@MainActivity) },
-                                            awaitTunnelState = { awaitTunnelState() },
-                                            measureSpeedMbps = { withContext(Dispatchers.IO) { NetworkUtils.measureDownloadSpeedMbps() } }
-                                        )
-                                    }
-                                },
-                                onConnectBestClick = {
-                                    azadiSettings = findBestController.applyBest()
-                                    scope.launch { performConnect() }
-                                },
-                                onRetryClick = { scope.launch { performConnect() } },
-                                onOpenLogs = { settingsDestination = SettingsDestination.LOGS },
-                                onSupportClick = { settingsDestination = SettingsDestination.SUPPORT },
-                                trafficStats = trafficStats
+                                onRefreshPing = { connectionCoordinator.refreshPing() },
+                                onSupportClick = { settingsDestination = SettingsDestination.SUPPORT }
                             )
-                            currentTab == 1 && !inLaunchFlow -> AzadiSettingsScreen(
+                            currentTab == 1 && !contentHidden -> StatisticsScreen(stats = statsSnapshot)
+                            currentTab == 2 && !contentHidden -> AzadiSettingsScreen(
                                 viewModel = viewModel,
                                 settingsStore = azadiSettingsStore,
                                 settings = azadiSettings,
@@ -541,7 +690,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                                                     SettingsReconnectHelper.reconnectIfConnected(
                                                         isRunning = { true },
                                                         disconnect = { interactor.stopTunnelService(this@MainActivity) },
-                                                        connect = { performConnect() }
+                                                        connect = { launchConnect().join() }
                                                     )
                                                 }
                                             }
@@ -568,8 +717,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                                         tunnelState,
                                         connectionUi
                                     )
-                                    copyToClipboard(report)
-                                    Toast.makeText(this@MainActivity, R.string.azadi_export_debug, Toast.LENGTH_SHORT).show()
+                                    shareDebugReport(report)
                                 },
                                 onLanguageSelected = { code ->
                                     applyLanguage(code) { updated ->
@@ -586,14 +734,18 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                                     applyLanguage("en") { updated ->
                                         appLanguage = updated.preferredLanguage
                                         azadiSettings = updated
-                                        launchPhase = LaunchPhase.SPLASH
+                                        launchPhase = if (!updated.hasCompletedOnboarding) {
+                                            LaunchPhase.ONBOARDING
+                                        } else LaunchPhase.DONE
                                     }
                                 },
                                 onSelectPersian = {
                                     applyLanguage("fa") { updated ->
                                         appLanguage = updated.preferredLanguage
                                         azadiSettings = updated
-                                        launchPhase = LaunchPhase.SPLASH
+                                        launchPhase = if (!updated.hasCompletedOnboarding) {
+                                            LaunchPhase.ONBOARDING
+                                        } else LaunchPhase.DONE
                                     }
                                 }
                             )
@@ -623,7 +775,8 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                             AzadiFloatingBottomNav(
                                 selectedTab = currentTab,
                                 onVpnClick = { currentTab = 0; settingsDestination = SettingsDestination.ROOT },
-                                onSettingsClick = { currentTab = 1; settingsDestination = SettingsDestination.ROOT },
+                                onStatsClick = { currentTab = 1; settingsDestination = SettingsDestination.ROOT },
+                                onSettingsClick = { currentTab = 2; settingsDestination = SettingsDestination.ROOT },
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         }
@@ -639,11 +792,23 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                                         )
                                     }
                                     showDisclaimer = false
-                                    scope.launch { toggleTunnel() }
+                                    handleConnectOrToggle()
                                 },
                                 onCancel = {
                                     AzadiEventLogger.logSync("DISCLAIMER_CANCELLED")
                                     showDisclaimer = false
+                                }
+                            )
+                        }
+
+                        if (showOutsideIranDonationSheet) {
+                            OutsideIranDonationSheet(
+                                onContinueConnect = {
+                                    showOutsideIranDonationSheet = false
+                                    launchConnect()
+                                },
+                                onDismissOnly = {
+                                    showOutsideIranDonationSheet = false
                                 }
                             )
                         }
@@ -662,6 +827,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
         }
         AppLocaleHelper.applyToActivity(this, lang)
         onSaved(updated)
+        skipSplashAfterLanguageChange = true
         recreate()
     }
 
@@ -677,11 +843,23 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
                 .firstOrError()
                 .blockingGet()
         }
-        if (state.isRunning) {
+        val connecting = connectJob?.isActive == true
+        if (state.isRunning || connecting) {
+            // Cancel an in-flight fallback chain first so it cannot restart the tunnel.
+            connectJob?.cancel()
+            connectJob = null
             connectionCoordinator.disconnect(interactor)
         } else {
-            performConnect()
+            launchConnect()
         }
+    }
+
+    /** Starts the connect chain as a cancellable job; a second call while one is running is ignored. */
+    private fun launchConnect(): Job {
+        connectJob?.takeIf { it.isActive }?.let { return it }
+        val job = lifecycleScope.launch { performConnect() }
+        connectJob = job
+        return job
     }
 
     private suspend fun startTunnelForConnect(): Boolean = suspendCancellableCoroutine { cont ->
@@ -764,6 +942,22 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
     private fun cancelInvalidProxySettingsToast() {
         invalidProxySettingsToast?.cancel()
         invalidProxySettingsToast = null
+    }
+
+    /** Like iOS: hand the debug report to the system share sheet (save, copy or send). */
+    private fun shareDebugReport(report: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "AzadiTunnel debug report")
+            .putExtra(Intent.EXTRA_TEXT, report)
+        try {
+            startActivity(Intent.createChooser(send, getString(R.string.ios_settings_export_debug)))
+            Toast.makeText(this, R.string.ios_settings_debug_report_ready, Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            // No share target available: fall back to the clipboard.
+            copyToClipboard(report)
+            Toast.makeText(this, R.string.ios_copied_to_clipboard, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun copyToClipboard(text: String) {
@@ -849,16 +1043,7 @@ class MainActivity : LocalizedActivities.AppCompatActivity() {
         tray.put(key, regionCode)
         azadiSettingsStore.save(azadiSettingsStore.load().copy(egressRegion = regionCode))
         FirebaseAnalyticsManager.logServerSelectionChanged(regionCode)
-
-        compositeDisposable.add(
-            getTunnelServiceInteractor().tunnelStateFlowable()
-                .filter { !it.isUnknown }
-                .take(1)
-                .doOnNext { state ->
-                    if (state.isRunning) getTunnelServiceInteractor().commandTunnelRestart()
-                }
-                .subscribe()
-        )
+        // Like iOS: the region applies on the next connect; a running tunnel is not restarted.
     }
 
     override fun onDestroy() {

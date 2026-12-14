@@ -20,9 +20,13 @@ object IranBypassListService {
 
     @JvmStatic
     fun effectiveRoutes(context: Context): List<BypassRoute> {
+        val bundled = bundledRoutes(context)
         val cached = readCacheFile(context)
-        if (cached.isNotEmpty()) return cached
-        return bundledRoutes(context)
+        // If an older install cached the legacy 15-CIDR fallback, upgrade seamlessly to the full bundled list.
+        if (cached.isNotEmpty() && (cached.size >= 500 || cached.size >= bundled.size)) {
+            return cached
+        }
+        return bundled
     }
 
     @JvmStatic
@@ -78,20 +82,21 @@ object IranBypassListService {
     private fun readCacheFile(context: Context): List<BypassRoute> {
         val file = File(context.filesDir, CACHE_FILE)
         if (!file.exists()) return emptyList()
-        return BypassRoutes.parseBlob(file.readText())
+        return BypassRoutes.aggregate(BypassRoutes.parseBlob(file.readText()))
     }
 
     private fun writeCacheFile(context: Context, routes: List<BypassRoute>) {
-        val text = routes.joinToString("\n") { it.cidr }
+        val aggregated = BypassRoutes.aggregate(routes)
+        val text = aggregated.joinToString("\n") { it.cidr }
         File(context.filesDir, CACHE_FILE).writeText(text)
     }
 
     private fun bundledRoutes(context: Context): List<BypassRoute> {
         return try {
             val text = context.assets.open("bypass-iran-cidr-bundled.txt").bufferedReader().readText()
-            BypassRoutes.parseBlob(text)
+            BypassRoutes.aggregate(BypassRoutes.parseBlob(text))
         } catch (_: Exception) {
-            BundledIranCIDR.routes
+            BypassRoutes.aggregate(BundledIranCIDR.routes)
         }
     }
 
@@ -102,7 +107,7 @@ object IranBypassListService {
             .map { line ->
                 if (line.contains('/')) line else "$line/32"
             }
-        return BypassRoutes.parseList(lines)
+        return BypassRoutes.aggregate(BypassRoutes.parseList(lines))
     }
 
     private fun httpGet(url: String): String {

@@ -173,8 +173,8 @@ public class TunnelManager implements PsiphonTunnel.HostService, VpnManager.VpnS
         String bypassCustomRoutes = "";
         String bypassDomains = "";
         boolean bypassStrictModeEnabled = false;
-        String secureDNSMode = "doh";
-        String secureDNSProvider = "google";
+        String secureDNSMode = "off";
+        String secureDNSProvider = "cloudflare";
         String customDoTHost = "";
     }
 
@@ -668,10 +668,13 @@ public class TunnelManager implements PsiphonTunnel.HostService, VpnManager.VpnS
                     .getString(getContext().getString(R.string.bypassDomainsPreference), "");
             tunnelConfig.bypassStrictModeEnabled = multiProcessPreferences
                     .getBoolean(getContext().getString(R.string.bypassStrictModePreference), false);
+            // The service can start without the app UI (boot, Always-on VPN): apply the one-time
+            // "Secure DNS is optional" switch here too before reading the mode.
+            com.psiphon3.azadi.AzadiSettingsStore.migrateSecureDnsOptionalDefault(getContext());
             tunnelConfig.secureDNSMode = multiProcessPreferences
-                    .getString(getContext().getString(R.string.secureDNSModePreference), "doh");
+                    .getString(getContext().getString(R.string.secureDNSModePreference), "off");
             tunnelConfig.secureDNSProvider = multiProcessPreferences
-                    .getString(getContext().getString(R.string.secureDNSProviderPreference), "google");
+                    .getString(getContext().getString(R.string.secureDNSProviderPreference), "cloudflare");
             tunnelConfig.customDoTHost = multiProcessPreferences
                     .getString(getContext().getString(R.string.customDoTHostPreference), "");
             return tunnelConfig;
@@ -1325,6 +1328,14 @@ public class TunnelManager implements PsiphonTunnel.HostService, VpnManager.VpnS
                 throw new RuntimeException("VpnService.protect() failed");
             }
         }
+    }
+
+    @Override
+    public boolean protectSocket(java.net.DatagramSocket socket) {
+        if (m_parentService instanceof VpnService) {
+            return ((VpnService) m_parentService).protect(socket);
+        }
+        return false;
     }
 
     @Override
@@ -3045,8 +3056,7 @@ public class TunnelManager implements PsiphonTunnel.HostService, VpnManager.VpnS
             return;
         }
 
-        java.util.LinkedHashSet<String> routeKeys = new java.util.LinkedHashSet<>();
-        java.util.List<String[]> excludeRoutes = new java.util.ArrayList<>();
+        java.util.List<com.psiphon3.azadi.BypassRoute> rawRoutes = new java.util.ArrayList<>();
         int iranCount = 0;
         int customCount = 0;
         int domainCount = 0;
@@ -3054,39 +3064,34 @@ public class TunnelManager implements PsiphonTunnel.HostService, VpnManager.VpnS
         if (tunnelConfig.bypassIranIPsEnabled) {
             com.psiphon3.azadi.AzadiEventLogger.logSync("BYPASS_IRAN_ENABLED", null);
             com.psiphon3.azadi.IranBypassListService.refresh(getContext(), false);
-            for (com.psiphon3.azadi.BypassRoute route :
-                    com.psiphon3.azadi.IranBypassListService.effectiveRoutes(getContext())) {
-                String key = route.getAddress() + "/" + route.getPrefix();
-                if (routeKeys.add(key)) {
-                    excludeRoutes.add(new String[]{route.getAddress(), String.valueOf(route.getPrefix())});
-                    iranCount++;
-                }
-            }
+            java.util.List<com.psiphon3.azadi.BypassRoute> iranRoutes =
+                    com.psiphon3.azadi.IranBypassListService.effectiveRoutes(getContext());
+            rawRoutes.addAll(iranRoutes);
+            iranCount = iranRoutes.size();
         } else {
             com.psiphon3.azadi.AzadiEventLogger.logSync("BYPASS_IRAN_DISABLED", null);
         }
 
         if (tunnelConfig.bypassCustomRoutes != null && !tunnelConfig.bypassCustomRoutes.isEmpty()) {
-            for (com.psiphon3.azadi.BypassRoute route :
-                    com.psiphon3.azadi.BypassRoutes.parseBlob(tunnelConfig.bypassCustomRoutes)) {
-                String key = route.getAddress() + "/" + route.getPrefix();
-                if (routeKeys.add(key)) {
-                    excludeRoutes.add(new String[]{route.getAddress(), String.valueOf(route.getPrefix())});
-                    customCount++;
-                }
-            }
+            java.util.List<com.psiphon3.azadi.BypassRoute> custom =
+                    com.psiphon3.azadi.BypassRoutes.parseBlob(tunnelConfig.bypassCustomRoutes);
+            rawRoutes.addAll(custom);
+            customCount = custom.size();
         }
 
         if (tunnelConfig.bypassDomains != null && !tunnelConfig.bypassDomains.isEmpty()) {
             com.psiphon3.azadi.BypassDomainResolver.resolveAndCache(getContext(), tunnelConfig.bypassDomains);
-            for (com.psiphon3.azadi.BypassRoute route :
-                    com.psiphon3.azadi.BypassDomainResolver.resolvedRoutes(getContext())) {
-                String key = route.getAddress() + "/" + route.getPrefix();
-                if (routeKeys.add(key)) {
-                    excludeRoutes.add(new String[]{route.getAddress(), String.valueOf(route.getPrefix())});
-                    domainCount++;
-                }
-            }
+            java.util.List<com.psiphon3.azadi.BypassRoute> domainRoutes =
+                    com.psiphon3.azadi.BypassDomainResolver.resolvedRoutes(getContext());
+            rawRoutes.addAll(domainRoutes);
+            domainCount = domainRoutes.size();
+        }
+
+        java.util.List<com.psiphon3.azadi.BypassRoute> aggregatedRoutes =
+                com.psiphon3.azadi.BypassRoutes.aggregate(rawRoutes);
+        java.util.List<String[]> excludeRoutes = new java.util.ArrayList<>(aggregatedRoutes.size());
+        for (com.psiphon3.azadi.BypassRoute route : aggregatedRoutes) {
+            excludeRoutes.add(new String[]{route.getAddress(), String.valueOf(route.getPrefix())});
         }
 
         m_vpnManager.setBypassExcludedRoutes(excludeRoutes);

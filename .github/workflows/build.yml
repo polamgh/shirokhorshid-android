@@ -10,7 +10,7 @@ on:
       tunnel_core_ref:
         description: 'Tunnel-core branch/tag/commit to build AAR from'
         type: string
-        default: 'azaditunnel'
+        default: 'shirokhorshid'
 
 permissions:
   contents: write
@@ -23,14 +23,14 @@ jobs:
       - name: Checkout tunnel-core
         uses: actions/checkout@v4
         with:
-          repository: azaditunnel/psiphon-tunnel-core
+          repository: shirokhorshid/psiphon-tunnel-core
           ref: ${{ inputs.tunnel_core_ref }}
           path: psiphon-tunnel-core
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.3'
+          go-version: '1.26.8'
           cache: false
 
       - name: Install Android NDK 23 and platform 30

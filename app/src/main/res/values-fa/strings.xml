@@ -563,5 +563,41 @@
     <string name="support_state_purchased">خریداری شده</string>
     <string name="support_state_subscribed">دارای اشتراک</string>
     <string name="support_state_expired">منقضی شده</string>
+
+    <!-- Ad Blocker -->
+    <string name="azadi_ad_blocker">ضدتبلیغ</string>
+    <string name="azadi_ad_blocker_enable">مسدودسازی تبلیغات</string>
+    <string name="azadi_ad_blocker_subtitle">مسدود کردن تبلیغات و پاپ‌آپ‌ها در وب‌سایت‌ها و اپلیکیشن‌ها در سطح DNS.</string>
+    <string name="azadi_ad_blocker_row_on">فعال · مسدودسازی تبلیغات و ردیاب‌ها</string>
+    <string name="azadi_ad_blocker_trackers">مسدودسازی ردیاب‌ها و آنالیتیکس</string>
+    <string name="azadi_ad_blocker_trackers_subtitle">مسدود کردن دامنه‌های ردیابی و آمارگیری در برنامه‌ها و وب‌سایت‌ها.</string>
+    <string name="azadi_ad_blocker_live_note">تغییرات به‌صورت زنده اعمال می‌شوند و نیازی به قطع و وصل مجدد VPN نیست. تبلیغاتی که از همان دامنه اصلی ویدیو پخش می‌شوند (مانند ویدیوهای یوتیوب) شامل این فیلتر نیستند.</string>
+    <string name="azadi_ad_blocker_stats_section">آمار</string>
+    <string name="azadi_ad_blocker_blocked_session">مسدودشده در این اتصال</string>
+    <string name="azadi_ad_blocker_blocked_total">کل مسدودشده‌ها</string>
+    <string name="azadi_ad_blocker_reset_stats">صفر کردن شمارنده</string>
+    <string name="azadi_ad_blocker_list_section">فهرست مسدودسازی</string>
+    <string name="azadi_ad_blocker_rule_count">قوانین فعال</string>
+    <string name="azadi_ad_blocker_source">منبع</string>
+    <string name="azadi_ad_blocker_last_updated">آخرین بروزرسانی</string>
+    <string name="azadi_ad_blocker_builtin_only">فهرست داخلی</string>
+    <string name="azadi_ad_blocker_update_list">بروزرسانی فهرست تبلیغات</string>
+    <string name="azadi_ad_blocker_updating">در حال بروزرسانی…</string>
+    <string name="azadi_ad_blocker_list_updated">فهرست تبلیغات بروزرسانی شد (%1$d دامنه)</string>
+    <string name="azadi_ad_blocker_list_update_failed">بروزرسانی ناموفق بود — استفاده از فهرست داخلی</string>
+    <string name="azadi_ad_blocker_allowlist">فهرست مجاز (مسدود نشود)</string>
+    <string name="azadi_ad_blocker_allowlist_placeholder">example.com (هر خط یکی)</string>
+    <string name="azadi_ad_blocker_allowlist_hint">دامنه‌های این فهرست و زیردامنه‌های آن‌ها هیچ‌گاه مسدود نمی‌شوند.</string>
+    <string name="azadi_ad_blocker_custom_blocklist">فهرست مسدودسازی سفارشی</string>
+    <string name="azadi_ad_blocker_custom_blocklist_placeholder">ads.example.com (هر خط یکی)</string>
+    <string name="azadi_ad_blocker_save_apply">ذخیره و اعمال</string>
+    <string name="azadi_ad_blocker_saved">قوانین ضدتبلیغ اعمال شد</string>
+
+    <!-- Outside-Iran Optional Donation Sheet -->
+    <string name="outside_iran_donate_title">به رایگان ماندن آزادی‌تونل برای ایرانیان کمک کنید</string>
+    <string name="outside_iran_donate_body">به نظر می‌رسد از خارج از ایران متصل می‌شوید. اگر در توان دارید، حمایت کوچک شما کمک می‌کند آزادی‌تونل برای هم‌وطنان داخل ایران سریع، پایدار و کاملاً رایگان بماند.</string>
+    <string name="outside_iran_donate_free_note">حمایت مالی کاملاً اختیاری است — همین الان می‌توانید رایگان متصل شوید.</string>
+    <string name="outside_iran_donate_button">حمایت مالی برای کمک به ایرانیان</string>
+    <string name="outside_iran_donate_continue">ادامه و اتصال</string>
   <string name="shareProxyOnNetworkAuthEnabledPreference">shareProxyOnNetworkAuthEnabledPreference</string>
 </resources>

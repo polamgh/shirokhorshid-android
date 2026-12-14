@@ -12,6 +12,9 @@ data class QualityReport(
     val region: String = "",
     val city: String = "",
     val countryName: String = "",
+    val countryCode: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val latencyMs: Long = -1,
     val https204Ok: Boolean = false
 ) {
@@ -53,6 +56,9 @@ object PostConnectDiagnostics {
         var ip = geo.ip
         var city = geo.city
         var country = geo.countryName
+        var countryCode = geo.countryCode
+        var latitude = geo.latitude
+        var longitude = geo.longitude
 
         if (geo.isUsable() && !geo.hasLocation()) {
             val enriched = PublicGeoLookup.lookupByIp(geo.ip)
@@ -60,21 +66,28 @@ object PostConnectDiagnostics {
                 ip = enriched.ip.ifBlank { ip }
                 city = enriched.city.ifBlank { city }
                 country = enriched.countryName.ifBlank { country }
+                countryCode = enriched.countryCode.ifBlank { countryCode }
+                latitude = enriched.latitude ?: latitude
+                longitude = enriched.longitude ?: longitude
             }
         }
 
+        // Latency is the round trip of the 204 probe alone, not of the geo lookups above.
+        val probeStart = System.currentTimeMillis()
+        var probeMs = -1L
         try {
             val probe = URL("https://www.google.com/generate_204").openConnection() as HttpURLConnection
             probe.connectTimeout = 8000
             probe.readTimeout = 8000
             probe.requestMethod = "GET"
             https204 = probe.responseCode == 204
+            probeMs = System.currentTimeMillis() - probeStart
             probe.disconnect()
         } catch (_: Exception) {
             https204 = false
         }
 
-        val latency = System.currentTimeMillis() - start
+        val latency = if (probeMs >= 0) probeMs else System.currentTimeMillis() - start
         val internetOk = ip != "—" && https204
 
         if (internetOk) {
@@ -87,9 +100,13 @@ object PostConnectDiagnostics {
         val quality = QualityReport(
             protocol = protocol.orEmpty(),
             publicIp = ip,
-            region = region.orEmpty(),
+            // The exit country actually observed; the requested/client region is only a fallback.
+            region = countryCode.takeIf { it.length == 2 } ?: region.orEmpty(),
             city = city,
             countryName = country,
+            countryCode = countryCode,
+            latitude = latitude,
+            longitude = longitude,
             latencyMs = latency,
             https204Ok = https204
         )

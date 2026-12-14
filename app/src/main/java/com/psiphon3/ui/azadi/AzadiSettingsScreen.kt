@@ -7,10 +7,32 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
+import com.psiphon3.BuildConfig
+import com.psiphon3.ui.theme.azadiSurface
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -63,11 +85,34 @@ fun AzadiSettingsScreen(
         }
     }
 
+    // iOS pushes Privacy/Legal on top of About, so Back returns to About, not to the settings root.
+    var openedFromAbout by remember { mutableStateOf(false) }
+    LaunchedEffect(destination) {
+        if (destination == SettingsDestination.ROOT) openedFromAbout = false
+    }
+    val backFromAboutChild: () -> Unit = {
+        onDestinationChange(if (openedFromAbout) SettingsDestination.ABOUT else SettingsDestination.ROOT)
+    }
+    BackHandler(
+        enabled = openedFromAbout &&
+            (destination == SettingsDestination.PRIVACY || destination == SettingsDestination.LEGAL)
+    ) { onDestinationChange(SettingsDestination.ABOUT) }
+    BackHandler(enabled = destination == SettingsDestination.FULL_LICENSE) {
+        onDestinationChange(SettingsDestination.LEGAL)
+    }
+
     when (destination) {
         SettingsDestination.LOGS -> { }
         SettingsDestination.BYPASS_IRAN -> BypassIranScreen(
             settings = localSettings,
-            onUpdate = { updated, mode -> persist(updated, mode) },
+            vpnConnected = vpnConnected,
+            onUpdate = { updated, mode -> persist(updated, mode, "bypassIran") },
+            onBack = { onDestinationChange(SettingsDestination.ROOT) }
+        )
+        SettingsDestination.AD_BLOCKER -> AdBlockerScreen(
+            settings = localSettings,
+            vpnConnected = vpnConnected,
+            onUpdate = { updated, mode -> persist(updated, mode, "adBlocker") },
             onBack = { onDestinationChange(SettingsDestination.ROOT) }
         )
         SettingsDestination.SECURE_DNS -> SecureDnsScreen(
@@ -95,14 +140,21 @@ fun AzadiSettingsScreen(
         )
         SettingsDestination.ABOUT -> AboutScreen(
             onBack = { onDestinationChange(SettingsDestination.ROOT) },
-            onNavigatePrivacy = { onDestinationChange(SettingsDestination.PRIVACY) },
-            onNavigateLegal = { onDestinationChange(SettingsDestination.LEGAL) }
+            onNavigatePrivacy = {
+                openedFromAbout = true
+                onDestinationChange(SettingsDestination.PRIVACY)
+            },
+            onNavigateLegal = {
+                openedFromAbout = true
+                onDestinationChange(SettingsDestination.LEGAL)
+            },
+            onNavigateSupport = { onDestinationChange(SettingsDestination.SUPPORT) }
         )
         SettingsDestination.LEGAL -> LegalScreen(
-            onBack = { onDestinationChange(SettingsDestination.ROOT) },
+            onBack = backFromAboutChild,
             onNavigateFullLicense = { onDestinationChange(SettingsDestination.FULL_LICENSE) }
         )
-        SettingsDestination.PRIVACY -> PrivacyScreen(onBack = { onDestinationChange(SettingsDestination.ROOT) })
+        SettingsDestination.PRIVACY -> PrivacyScreen(onBack = backFromAboutChild)
         SettingsDestination.FULL_LICENSE -> FullLicenseNoticesScreen(
             onBack = { onDestinationChange(SettingsDestination.LEGAL) }
         )
@@ -120,6 +172,9 @@ fun AzadiSettingsScreen(
         )
     }
 }
+
+/** Scroll offset of the settings root list, kept while a sub-screen is open. */
+private var savedSettingsRootScroll = 0
 
 @Composable
 private fun AzadiSettingsRoot(
@@ -163,10 +218,62 @@ private fun AzadiSettingsRoot(
         }
     }
 
+    var proxyHost by remember(settings.upstreamProxyHost) { mutableStateOf(settings.upstreamProxyHost) }
+    var proxyPort by remember(settings.upstreamProxyPort) { mutableStateOf(settings.upstreamProxyPort.toString()) }
+    var proxyUser by remember(settings.upstreamProxyUsername) { mutableStateOf(settings.upstreamProxyUsername) }
+    var proxyPass by remember(settings.upstreamProxyPassword) { mutableStateOf(settings.upstreamProxyPassword) }
+    val latestSettings by rememberUpdatedState(settings)
+    // Text fields save shortly after typing stops (iOS binds them directly to settings).
+    LaunchedEffect(proxyHost, proxyPort, proxyUser, proxyPass) {
+        delay(700)
+        val current = latestSettings
+        val port = (proxyPort.toIntOrNull() ?: current.upstreamProxyPort).coerceIn(1, 65535)
+        if (proxyHost != current.upstreamProxyHost || port != current.upstreamProxyPort ||
+            proxyUser != current.upstreamProxyUsername || proxyPass != current.upstreamProxyPassword
+        ) {
+            onPersist(
+                current.copy(
+                    upstreamProxyHost = proxyHost.trim(),
+                    upstreamProxyPort = port,
+                    upstreamProxyUsername = proxyUser,
+                    upstreamProxyPassword = proxyPass
+                ),
+                ReconnectMode.NONE,
+                "upstreamProxy"
+            )
+        }
+    }
+    LaunchedEffect(cdnCustomIps, cdnCustomSni) {
+        delay(700)
+        val current = latestSettings
+        if (cdnCustomIps.trim() != current.cdnFrontingCustomIpList || cdnCustomSni.trim() != current.cdnFrontingCustomSni) {
+            onPersist(
+                current.copy(
+                    cdnFrontingCustomIpList = cdnCustomIps.trim(),
+                    cdnFrontingCustomSni = cdnCustomSni.trim()
+                ),
+                ReconnectMode.NONE,
+                "cdnCustomOverrides"
+            )
+        }
+    }
+    val conduitAllowed = remember { settingsStore.conduitConnectAllowed() }
+    // Returning from a sub-screen lands where the user left the list, like an iOS navigation stack.
+    val rootScroll = rememberScrollState(initial = savedSettingsRootScroll)
+    DisposableEffect(rootScroll) {
+        onDispose { savedSettingsRootScroll = rootScroll.value }
+    }
+    val regionCode = settings.egressRegion.ifEmpty { PsiphonConstants.REGION_CODE_ANY }
+    val regionLabel = if (regionCode == PsiphonConstants.REGION_CODE_ANY) {
+        stringResource(R.string.ios_region_any)
+    } else {
+        stringResource((ALL_REGIONS.find { it.code == regionCode } ?: ALL_REGIONS.first()).nameResId)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AppColors.Background),
+            .azadiSurface(),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -174,314 +281,438 @@ private fun AzadiSettingsRoot(
                 .testTag("settingsScreen")
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rootScroll)
                 .padding(horizontal = 16.dp)
-                .padding(top = 12.dp, bottom = 80.dp)
+                .padding(top = 8.dp, bottom = 80.dp)
         ) {
         Text(
-            text = stringResource(R.string.azadi_tab_settings),
+            text = stringResource(R.string.ios_settings_title),
             color = Color.White,
             fontWeight = FontWeight.Bold,
-            fontSize = 28.sp,
-            modifier = Modifier.padding(bottom = 8.dp, start = 4.dp)
+            fontSize = 34.sp,
+            lineHeight = 41.sp,
+            modifier = Modifier.padding(top = 36.dp, bottom = 12.dp, start = 4.dp)
         )
 
-        // 1. Connection (read-only)
-        AzadiSectionHeader(stringResource(R.string.azadi_connection))
+        SettingsHeroCard(
+            protocolLabel = protocolSelectionLabel(settings.protocolSelection),
+            regionLabel = regionLabel
+        )
+
+        // Connection (read-only)
+        AzadiSectionHeader(stringResource(R.string.ios_settings_connection), icon = Icons.Default.Bolt)
         AzadiSettingsGroup {
             AzadiValueRow(
-                label = stringResource(R.string.azadi_config_source),
-                value = ConfigManager.configSummary(context)
+                label = stringResource(R.string.ios_settings_config_source),
+                value = stringResource(
+                    if (ConfigManager.hasCustomConfig(context)) R.string.ios_settings_custom else R.string.ios_settings_bundled
+                ),
+                icon = Icons.Default.Description,
+                tint = AppColors.TintGray
             )
             AzadiDivider()
             AzadiValueRow(
-                label = stringResource(R.string.azadi_server_entries),
-                value = ConfigManager.serverEntriesLineCount(context).toString()
+                label = stringResource(R.string.ios_settings_server_entries),
+                value = java.text.NumberFormat.getIntegerInstance(
+                    androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+                ).format(ConfigManager.serverEntriesLineCount(context)),
+                icon = Icons.Default.Dns,
+                tint = AppColors.TintTeal,
+                monospace = true
             )
-            AzadiDivider()
-            AzadiFooterNote(ConfigManager.embeddedEntriesSubtitle(context))
         }
 
         // Region
-        AzadiSectionHeader(stringResource(R.string.dashboard_region))
+        AzadiSectionHeader(stringResource(R.string.ios_settings_region), icon = Icons.Default.Place)
         AzadiSettingsGroup {
-            val regionCode = settings.egressRegion.ifEmpty { PsiphonConstants.REGION_CODE_ANY }
-            val region = ALL_REGIONS.find { it.code == regionCode } ?: ALL_REGIONS.first()
             AzadiPickerRow(
-                label = stringResource(R.string.azadi_egress_region),
-                value = stringResource(region.nameResId),
-                onClick = { showRegionPicker = true }
+                label = stringResource(R.string.ios_settings_egress_region),
+                value = regionLabel,
+                onClick = { showRegionPicker = true },
+                icon = Icons.Default.Public,
+                tint = AppColors.TintBlue,
+                testTag = "settingsRegionRow",
+                navigation = true
             )
             AzadiDivider()
-            AzadiFooterNote(stringResource(R.string.azadi_region_hint))
+            AzadiFooterNote(stringResource(R.string.ios_settings_region_hint))
         }
 
-        // 3. Transport
-        AzadiSectionHeader(stringResource(R.string.azadi_transport))
+        // Transport
+        AzadiSectionHeader(stringResource(R.string.ios_settings_transport), icon = Icons.Default.Route)
         AzadiSettingsGroup {
             AzadiPickerRow(
-                label = stringResource(R.string.azadi_protocol_label),
-                value = protocolDisplayName(settings.protocolSelection),
-                onClick = { showProtocolPicker = true }
+                label = stringResource(R.string.ios_settings_protocol),
+                value = protocolSelectionLabel(settings.protocolSelection),
+                onClick = { showProtocolPicker = true },
+                icon = Icons.Default.AltRoute,
+                tint = AppColors.IranGreen,
+                testTag = "settingsProtocolRow"
             )
             AzadiDivider()
             AzadiToggleRow(
-                label = stringResource(R.string.beastModePreferenceTitle),
+                label = stringResource(R.string.ios_settings_beast_mode),
                 checked = settings.beastModeEnabled,
-                onCheckedChange = { onPersist(settings.copy(beastModeEnabled = it), ReconnectMode.SOFT, "beastMode") },
-                testTag = "beastModeToggle"
+                onCheckedChange = { onPersist(settings.copy(beastModeEnabled = it), ReconnectMode.NONE, "beastMode") },
+                testTag = "beastModeToggle",
+                icon = Icons.Default.Bolt,
+                tint = AppColors.TintOrange
             )
-            if (settings.protocolSelection == "conduit" && settingsStore.conduitConnectAllowed()) {
+            if (settings.protocolSelection == "conduit" && conduitAllowed) {
                 AzadiDivider()
                 AzadiPickerRow(
-                    label = stringResource(R.string.azadi_conduit_mode),
+                    label = stringResource(R.string.ios_settings_conduit_mode),
                     value = conduitModeDisplayName(settings.conduitMode),
-                    onClick = { showConduitModePicker = true }
+                    onClick = { showConduitModePicker = true },
+                    icon = Icons.Default.Hub,
+                    tint = AppColors.TintPurple
                 )
                 AzadiDivider()
                 AzadiToggleRow(
-                    label = stringResource(R.string.azadi_reject_censored_countries),
+                    label = stringResource(R.string.ios_settings_block_censored),
                     checked = settings.rejectCensoredCountryProxies,
                     onCheckedChange = {
-                        onPersist(settings.copy(rejectCensoredCountryProxies = it), ReconnectMode.SOFT, "conduit_reject_countries")
-                    }
+                        onPersist(settings.copy(rejectCensoredCountryProxies = it), ReconnectMode.NONE, "conduit_reject_countries")
+                    },
+                    icon = Icons.Default.PanTool,
+                    tint = AppColors.TintRed
                 )
                 AzadiDivider()
                 AzadiPickerRow(
-                    label = stringResource(R.string.azadi_conduit_timeout),
+                    label = stringResource(R.string.ios_settings_conduit_timeout),
                     value = conduitTimeoutLabel(settings.conduitTimeoutSeconds),
-                    onClick = { showConduitTimeoutPicker = true }
+                    onClick = { showConduitTimeoutPicker = true },
+                    icon = Icons.Default.Timer,
+                    tint = AppColors.TintTeal
                 )
             }
             AzadiDivider()
             AzadiFooterNote(transportHint(settings))
-            if (!settingsStore.conduitConnectAllowed()) {
+            if (!conduitAllowed && settings.protocolSelection == "conduit") {
                 AzadiWarningBlock(stringResource(R.string.azadi_conduit_blocked))
             }
         }
 
         if (settings.protocolSelection == "cdn_fronting") {
-            AzadiSectionHeader(stringResource(R.string.azadi_cdn_fronting_section))
+            AzadiSectionHeader(stringResource(R.string.ios_settings_cdn_fronting), icon = Icons.Default.Cloud)
             AzadiSettingsGroup {
+                AzadiFooterNote(stringResource(R.string.ios_settings_cdn_expert))
+                AzadiDivider()
                 AzadiToggleRow(
-                    label = stringResource(R.string.azadi_cdn_builtin_scan),
+                    label = stringResource(R.string.ios_settings_cdn_builtin_scan),
                     checked = settings.cdnFrontingUseBuiltInScan,
                     onCheckedChange = {
-                        onPersist(settings.copy(cdnFrontingUseBuiltInScan = it), ReconnectMode.SOFT, "cdnBuiltInScan")
-                    }
+                        onPersist(settings.copy(cdnFrontingUseBuiltInScan = it), ReconnectMode.NONE, "cdnBuiltInScan")
+                    },
+                    icon = Icons.Default.Sensors,
+                    tint = AppColors.TintIndigo
                 )
                 AzadiDivider()
-                OutlinedTextField(
+                SettingsTextField(
                     value = cdnCustomIps,
                     onValueChange = { cdnCustomIps = it },
-                    label = { Text(stringResource(R.string.azadi_cdn_custom_ips)) },
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    minLines = 2
+                    placeholder = stringResource(R.string.ios_settings_cdn_edge_i_ps),
+                    singleLine = false
                 )
-                OutlinedTextField(
+                AzadiDivider()
+                SettingsTextField(
                     value = cdnCustomSni,
                     onValueChange = { cdnCustomSni = it },
-                    label = { Text(stringResource(R.string.azadi_cdn_custom_sni)) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    minLines = 2
+                    placeholder = stringResource(R.string.ios_settings_cdnsni),
+                    singleLine = false
                 )
-                TextButton(
-                    onClick = {
-                        onPersist(
-                            settings.copy(
-                                cdnFrontingCustomIpList = cdnCustomIps.trim(),
-                                cdnFrontingCustomSni = cdnCustomSni.trim()
-                            ),
-                            ReconnectMode.SOFT,
-                            "cdnCustomOverrides"
-                        )
-                    },
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                ) { Text(stringResource(R.string.azadi_save_cdn_overrides)) }
+                AzadiDivider()
                 AzadiFooterNote(cdnSummaryNote(cdnCustomIps, cdnCustomSni, settings.cdnFrontingUseBuiltInScan))
             }
         }
 
-        // 4. Upstream proxy
-        AzadiSectionHeader(stringResource(R.string.label_proxy_settings))
+        // Upstream proxy (inline fields, like iOS)
+        AzadiSectionHeader(stringResource(R.string.ios_settings_proxy), icon = Icons.Default.SwapHoriz)
         AzadiSettingsGroup {
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_upstream_proxy_enable),
+                label = stringResource(R.string.ios_settings_proxy_enable),
                 checked = settings.upstreamProxyEnabled,
-                onCheckedChange = { onPersist(settings.copy(upstreamProxyEnabled = it), ReconnectMode.SOFT, "upstreamProxy") }
+                onCheckedChange = { onPersist(settings.copy(upstreamProxyEnabled = it), ReconnectMode.NONE, "upstreamProxy") },
+                icon = Icons.Default.Language,
+                tint = AppColors.TintBlue,
+                testTag = "upstreamProxyToggle"
             )
             if (settings.upstreamProxyEnabled) {
                 AzadiDivider()
-                AzadiNavRow(
-                    title = stringResource(R.string.label_proxy_settings),
-                    subtitle = proxySubtitle(settings),
-                    onClick = { onNavigate(SettingsDestination.UPSTREAM_PROXY) }
+                SettingsTextField(
+                    value = proxyHost,
+                    onValueChange = { proxyHost = it },
+                    placeholder = stringResource(R.string.ios_settings_proxy_host),
+                    keyboardType = KeyboardType.Uri
+                )
+                AzadiDivider()
+                SettingsStepperRow(
+                    label = stringResource(R.string.ios_settings_proxy_port),
+                    value = proxyPort,
+                    onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
+                    onStep = { delta ->
+                        proxyPort = ((proxyPort.toIntOrNull() ?: 8080) + delta).coerceIn(1, 65535).toString()
+                    }
+                )
+                AzadiDivider()
+                AzadiToggleRow(
+                    label = stringResource(R.string.ios_settings_proxy_system),
+                    checked = settings.upstreamProxyUseSystem,
+                    onCheckedChange = { onPersist(settings.copy(upstreamProxyUseSystem = it), ReconnectMode.NONE, "upstreamProxySystem") },
+                    icon = Icons.Default.SettingsSuggest,
+                    tint = AppColors.TintGray
+                )
+                AzadiDivider()
+                SettingsTextField(
+                    value = proxyUser,
+                    onValueChange = { proxyUser = it },
+                    placeholder = stringResource(R.string.ios_settings_proxy_username)
+                )
+                AzadiDivider()
+                SettingsTextField(
+                    value = proxyPass,
+                    onValueChange = { proxyPass = it },
+                    placeholder = stringResource(R.string.ios_settings_proxy_password),
+                    isPassword = true
                 )
             }
         }
 
-        // 5. Proxy Only
-        AzadiSectionHeader(stringResource(R.string.azadi_proxy_only_mode_title))
+        // Proxy Only
+        AzadiSectionHeader(stringResource(R.string.ios_proxy_only_row_title), icon = Icons.Default.Cable)
         AzadiSettingsGroup {
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_proxy_only_mode_title),
+                label = stringResource(R.string.ios_proxy_only_enable_title),
                 checked = settings.proxyOnlyModeEnabled,
-                onCheckedChange = { onPersist(settings.copy(proxyOnlyModeEnabled = it), ReconnectMode.SOFT, "proxyOnly") },
-                subtitle = stringResource(R.string.azadi_proxy_only_subtitle),
-                warning = stringResource(R.string.azadi_proxy_only_warning),
-                testTag = "proxyOnlySettingsToggle"
+                onCheckedChange = { onPersist(settings.copy(proxyOnlyModeEnabled = it), ReconnectMode.HARD, "proxyOnly") },
+                testTag = "proxyOnlySettingsToggle",
+                icon = Icons.Default.SwapHorizontalCircle,
+                tint = AppColors.TintOrange
             )
             AzadiDivider()
+            AzadiFooterNote(stringResource(R.string.ios_proxy_only_enable_description))
+            AzadiWarningBlock(stringResource(R.string.ios_proxy_only_warning_short))
+            AzadiDivider()
             AzadiNavRow(
-                title = stringResource(R.string.azadi_proxy_only_mode_title),
-                subtitle = stringResource(R.string.azadi_proxy_only_nav_hint),
+                title = stringResource(R.string.ios_proxy_only_nav_title),
+                subtitle = stringResource(R.string.ios_proxy_only_row_subtitle),
                 onClick = { onNavigate(SettingsDestination.PROXY_ONLY) },
-                testTag = "proxyOnlySettingsLink"
+                testTag = "proxyOnlySettingsLink",
+                icon = Icons.Default.Smartphone,
+                tint = AppColors.TintOrange
             )
         }
 
-        // 6–8. Share / Bypass / Secure DNS
-        AzadiSectionHeader(stringResource(R.string.azadi_network_privacy))
+        // Network tools
+        AzadiSectionHeader(stringResource(R.string.ios_settings_network_tools), icon = Icons.Default.AdminPanelSettings)
         AzadiSettingsGroup {
             AzadiNavRow(
-                title = stringResource(R.string.azadi_share_proxy_title),
-                subtitle = stringResource(R.string.azadi_share_proxy_subtitle),
+                title = stringResource(R.string.ios_ad_blocker_row_title),
+                subtitle = stringResource(
+                    if (settings.adBlockerEnabled) R.string.ios_ad_blocker_row_subtitle_on
+                    else R.string.ios_ad_blocker_row_subtitle_off
+                ),
+                onClick = { onNavigate(SettingsDestination.AD_BLOCKER) },
+                testTag = "adBlockerRow",
+                icon = if (settings.adBlockerEnabled) Icons.Default.VerifiedUser else Icons.Default.RemoveModerator,
+                tint = if (settings.adBlockerEnabled) AppColors.IranGreen else AppColors.TintPink
+            )
+            AzadiDivider()
+            AzadiNavRow(
+                title = stringResource(R.string.ios_share_proxy_row_title),
+                subtitle = stringResource(R.string.ios_share_proxy_row_subtitle),
                 onClick = { onNavigate(SettingsDestination.SHARE_PROXY) },
-                testTag = "shareProxyRow"
+                testTag = "shareProxyRow",
+                icon = Icons.Default.WifiTethering,
+                tint = AppColors.IranGreen
             )
             AzadiDivider()
             AzadiNavRow(
-                title = stringResource(R.string.azadi_bypass_iran),
-                subtitle = stringResource(R.string.azadi_bypass_iran_subtitle),
+                title = stringResource(R.string.ios_bypass_row_title),
+                subtitle = stringResource(R.string.ios_bypass_row_subtitle),
                 onClick = { onNavigate(SettingsDestination.BYPASS_IRAN) },
-                testTag = "bypassIranRow"
+                testTag = "bypassIranRow",
+                icon = Icons.Default.Directions,
+                tint = AppColors.TintTeal
             )
             AzadiDivider()
             AzadiNavRow(
-                title = stringResource(R.string.azadi_secure_dns),
-                subtitle = stringResource(R.string.azadi_secure_dns_subtitle),
+                title = stringResource(R.string.ios_secure_dns_row_title),
+                subtitle = stringResource(R.string.ios_secure_dns_row_subtitle),
                 onClick = { onNavigate(SettingsDestination.SECURE_DNS) },
-                testTag = "secureDnsRow"
+                testTag = "secureDnsRow",
+                icon = Icons.Default.EnhancedEncryption,
+                tint = AppColors.TintIndigo
             )
         }
 
         // Behavior
-        AzadiSectionHeader(stringResource(R.string.azadi_behavior))
+        AzadiSectionHeader(stringResource(R.string.ios_settings_behavior), icon = Icons.Default.Tune)
         AzadiSettingsGroup {
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_smart_fallback),
+                label = stringResource(R.string.ios_settings_smart_fallback),
                 checked = settings.smartFallbackChainEnabled,
-                onCheckedChange = { onPersist(settings.copy(smartFallbackChainEnabled = it), ReconnectMode.SOFT, "smartFallback") }
+                onCheckedChange = { onPersist(settings.copy(smartFallbackChainEnabled = it), ReconnectMode.NONE, "smartFallback") },
+                icon = Icons.Default.Sync,
+                tint = AppColors.IranGreen
             )
             AzadiDivider()
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_auto_reconnect),
+                label = stringResource(R.string.ios_settings_auto_retry_no_internet),
+                checked = settings.autoRetryOnNoInternet,
+                onCheckedChange = { onPersist(settings.copy(autoRetryOnNoInternet = it), ReconnectMode.NONE, "auto_retry_no_internet") },
+                icon = Icons.Default.Refresh,
+                tint = AppColors.TintBlue,
+                testTag = "autoRetryNoInternetToggle"
+            )
+            AzadiFooterNote(stringResource(R.string.ios_settings_auto_retry_no_internet_help))
+            AzadiDivider()
+            AzadiToggleRow(
+                label = stringResource(R.string.ios_settings_auto_reconnect),
                 checked = settings.autoReconnect,
-                onCheckedChange = { onPersist(settings.copy(autoReconnect = it), ReconnectMode.NONE, "autoReconnect") }
+                onCheckedChange = { onPersist(settings.copy(autoReconnect = it), ReconnectMode.NONE, "autoReconnect") },
+                icon = Icons.Default.Link,
+                tint = AppColors.TintTeal
             )
             AzadiDivider()
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_connect_on_launch),
+                label = stringResource(R.string.ios_settings_connect_on_launch),
                 checked = settings.connectOnLaunch,
-                onCheckedChange = { onPersist(settings.copy(connectOnLaunch = it), ReconnectMode.NONE, "connectOnLaunch") }
+                onCheckedChange = { onPersist(settings.copy(connectOnLaunch = it), ReconnectMode.NONE, "connectOnLaunch") },
+                icon = Icons.Default.PowerSettingsNew,
+                tint = AppColors.TintRed
             )
             AzadiDivider()
             AzadiToggleRow(
-                label = stringResource(R.string.azadi_vpn_on_demand),
+                label = stringResource(R.string.ios_settings_vpn_on_demand),
                 checked = settings.vpnOnDemandEnabled,
                 onCheckedChange = { enabled ->
                     onPersist(settings.copy(vpnOnDemandEnabled = enabled), ReconnectMode.NONE, "vpnOnDemand")
-                    if (enabled) context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                    if (enabled) {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                    }
                 },
-                testTag = "vpnOnDemandToggle"
+                testTag = "vpnOnDemandToggle",
+                icon = Icons.Default.OfflineBolt,
+                tint = AppColors.TintPurple
             )
             if (settings.vpnOnDemandEnabled) {
                 AzadiDivider()
                 AzadiPickerRow(
-                    label = stringResource(R.string.azadi_vpn_on_demand_mode),
+                    label = stringResource(R.string.ios_settings_vpn_on_demand_mode),
                     value = vpnOnDemandModeLabel(settings.vpnOnDemandMode),
-                    onClick = { showVpnOnDemandModePicker = true }
+                    onClick = { showVpnOnDemandModePicker = true },
+                    icon = Icons.Default.Wifi,
+                    tint = AppColors.TintBlue
                 )
             }
+            AzadiFooterNote(stringResource(R.string.preference_navigate_to_vpn_setting_summary))
             AzadiDivider()
             AzadiPickerRow(
-                label = stringResource(R.string.azadi_language),
+                label = stringResource(R.string.ios_language),
                 value = languageDisplayName(settings.preferredLanguage),
-                onClick = { showLanguagePicker = true }
+                onClick = { showLanguagePicker = true },
+                icon = Icons.Default.Translate,
+                tint = AppColors.TintPink
             )
         }
 
         // Advanced
-        AzadiSectionHeader(stringResource(R.string.azadi_advanced_developer))
+        AzadiSectionHeader(stringResource(R.string.ios_settings_advanced), icon = Icons.Default.Build)
         AzadiSettingsGroup {
-            AzadiFooterNote(stringResource(R.string.azadi_advanced_hint))
+            AzadiFooterNote(stringResource(R.string.ios_settings_advanced_hint))
+            AzadiDivider()
             AzadiActionLink(
-                text = stringResource(R.string.azadi_retry_bundled),
+                text = stringResource(R.string.ios_settings_retry_bundled),
                 testTag = "retry_bundled_install_button",
+                icon = Icons.Default.ArrowCircleDown,
+                tint = AppColors.TintBlue,
                 onClick = {
-                val ok = ConfigManager.retryBundledInstall(context)
-                Toast.makeText(
-                    context,
-                    if (ok) R.string.azadi_bundled_install_ok else R.string.azadi_no_config,
-                    Toast.LENGTH_SHORT
-                ).show()
+                    val ok = ConfigManager.retryBundledInstall(context)
+                    Toast.makeText(
+                        context,
+                        if (ok) R.string.ios_settings_bundled_install_success else R.string.ios_settings_retry_bundled_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
             AzadiDivider()
             AzadiActionLink(
-                text = stringResource(R.string.azadi_import_config_json),
+                text = stringResource(R.string.ios_settings_import_config),
                 testTag = "import_config_button",
+                icon = Icons.Default.FileDownload,
+                tint = AppColors.TintIndigo,
                 onClick = {
                     try {
                         importLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
                     } catch (e: Exception) {
-                        Toast.makeText(context, R.string.azadi_import_failed, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.ios_settings_config_import_failed, Toast.LENGTH_SHORT).show()
                     }
                 }
             )
             AzadiDivider()
             AzadiActionLink(
-                text = stringResource(R.string.azadi_export_debug),
+                text = stringResource(R.string.ios_settings_export_debug),
                 testTag = "export_debug_report_button",
+                icon = Icons.Default.BugReport,
+                tint = AppColors.TintOrange,
                 onClick = { onExportDebug() }
             )
             AzadiDivider()
             AzadiActionLink(
-                text = stringResource(R.string.azadi_reset_defaults),
+                text = stringResource(R.string.ios_settings_reset_defaults),
                 color = AzadiDestructiveRed,
                 testTag = "reset_settings_defaults_button",
+                icon = Icons.Default.RestartAlt,
+                tint = AppColors.TintRed,
                 onClick = { showResetDialog = true }
             )
         }
 
         // Logs
-        AzadiSectionHeader(stringResource(R.string.logs_tab_name))
+        AzadiSectionHeader(stringResource(R.string.ios_settings_logs), icon = Icons.Default.ManageSearch)
         AzadiSettingsGroup {
             AzadiNavRow(
-                title = stringResource(R.string.logs_tab_name),
+                title = stringResource(R.string.ios_logs_title),
                 onClick = { onNavigate(SettingsDestination.LOGS) },
-                testTag = "logsSettingsLink"
+                testTag = "logsSettingsLink",
+                icon = Icons.Default.ListAlt,
+                tint = AppColors.TintGray
             )
         }
 
         // Legal
-        AzadiSectionHeader(stringResource(R.string.azadi_legal))
+        AzadiSectionHeader(stringResource(R.string.ios_settings_legal), icon = Icons.Default.Verified)
         AzadiSettingsGroup {
             AzadiNavRow(
-                title = stringResource(R.string.azadi_legal_opensource),
+                title = stringResource(R.string.ios_legal_open_source_title),
                 onClick = { onNavigate(SettingsDestination.LEGAL) },
-                testTag = "legalOpenSourceLink"
+                testTag = "legalOpenSourceLink",
+                icon = Icons.Default.Code,
+                tint = AppColors.TintGray
             )
             AzadiDivider()
             AzadiNavRow(
-                title = stringResource(R.string.azadi_privacy_notice),
+                title = stringResource(R.string.ios_settings_privacy),
                 onClick = { onNavigate(SettingsDestination.PRIVACY) },
-                testTag = "privacyNoticeLink"
+                testTag = "privacyNoticeLink",
+                icon = Icons.Default.PanTool,
+                tint = AppColors.TintBlue
             )
             AzadiDivider()
             AzadiNavRow(
-                title = stringResource(R.string.azadi_about_app),
-                onClick = { onNavigate(SettingsDestination.ABOUT) }
+                title = stringResource(R.string.ios_settings_about),
+                onClick = { onNavigate(SettingsDestination.ABOUT) },
+                icon = Icons.Default.Info,
+                tint = AppColors.TintTeal
+            )
+            AzadiDivider()
+            AzadiNavRow(
+                title = stringResource(R.string.ios_settings_support),
+                onClick = { onNavigate(SettingsDestination.SUPPORT) },
+                testTag = "settingsSupportLink",
+                icon = Icons.Default.Favorite,
+                tint = AppColors.TintRed
             )
         }
 
@@ -492,7 +723,7 @@ private fun AzadiSettingsRoot(
     if (showRegionPicker) {
         RegionPickerSheet(
             selectedRegionCode = settings.egressRegion.ifEmpty { PsiphonConstants.REGION_CODE_ANY },
-            onRegionSelected = { onPersist(settings.copy(egressRegion = it), ReconnectMode.SOFT, "egressRegion") },
+            onRegionSelected = { onPersist(settings.copy(egressRegion = it), ReconnectMode.NONE, "egressRegion") },
             onDismiss = { showRegionPicker = false },
             regionCodes = availableRegions
         )
@@ -501,7 +732,7 @@ private fun AzadiSettingsRoot(
         ProtocolPickerSheet(
             current = settings.protocolSelection,
             conduitAllowed = settingsStore.conduitConnectAllowed(),
-            onSelect = { onPersist(settings.copy(protocolSelection = it), ReconnectMode.SOFT, "protocolSelection") },
+            onSelect = { onPersist(settings.copy(protocolSelection = it), ReconnectMode.NONE, "protocolSelection") },
             onDismiss = { showProtocolPicker = false }
         )
     }
@@ -519,7 +750,7 @@ private fun AzadiSettingsRoot(
         ConduitModePickerSheet(
             current = settings.conduitMode,
             onSelect = {
-                onPersist(settings.copy(conduitMode = it), ReconnectMode.SOFT, "conduitMode")
+                onPersist(settings.copy(conduitMode = it), ReconnectMode.NONE, "conduitMode")
                 showConduitModePicker = false
             },
             onDismiss = { showConduitModePicker = false }
@@ -529,7 +760,7 @@ private fun AzadiSettingsRoot(
         ConduitTimeoutPickerSheet(
             current = settings.conduitTimeoutSeconds,
             onSelect = {
-                onPersist(settings.copy(conduitTimeoutSeconds = it), ReconnectMode.SOFT, "conduitTimeout")
+                onPersist(settings.copy(conduitTimeoutSeconds = it), ReconnectMode.NONE, "conduitTimeout")
                 showConduitTimeoutPicker = false
             },
             onDismiss = { showConduitTimeoutPicker = false }
@@ -539,7 +770,7 @@ private fun AzadiSettingsRoot(
         VpnOnDemandModePickerSheet(
             current = settings.vpnOnDemandMode,
             onSelect = {
-                onPersist(settings.copy(vpnOnDemandMode = it), ReconnectMode.SOFT, "vpnOnDemandMode")
+                onPersist(settings.copy(vpnOnDemandMode = it), ReconnectMode.NONE, "vpnOnDemandMode")
                 showVpnOnDemandModePicker = false
             },
             onDismiss = { showVpnOnDemandModePicker = false }
@@ -742,4 +973,165 @@ private fun proxySubtitle(settings: AzadiSettings): String {
         return "${settings.upstreamProxyHost}:${settings.upstreamProxyPort}"
     }
     return stringResource(R.string.azadi_upstream_configure)
+}
+
+
+/** iOS `SettingsHeroCard`: app icon, script wordmark, version and the current protocol/region. */
+@Composable
+private fun SettingsHeroCard(protocolLabel: String, regionLabel: String) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(AppColors.CardBackground)
+            .border(1.dp, AppColors.CardStroke, shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            // App icon tile, as on the iOS home screen icon.
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF05070B))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_app_logo),
+                    contentDescription = null,
+                    modifier = Modifier.size(46.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                AzadiWordmark(fontSize = 30)
+                Text(
+                    text = AzadiFormat.ltr("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
+                    color = AppColors.SubtitleText,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HeroPill(Icons.Default.AltRoute, protocolLabel)
+            HeroPill(Icons.Default.Public, regionLabel)
+        }
+        IranFlagStripe()
+    }
+}
+
+@Composable
+private fun HeroPill(icon: ImageVector, text: String) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.07f))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = AppColors.IranGreenBright, modifier = Modifier.size(13.dp))
+        Text(text, color = Color.White, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/** A borderless in-row text field, like a SwiftUI `TextField` inside a `Form`. */
+@Composable
+private fun SettingsTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    singleLine: Boolean = true,
+    isPassword: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, color = AppColors.SubtitleText.copy(alpha = 0.6f), fontSize = 16.sp) },
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else 2,
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (isPassword) KeyboardType.Password else keyboardType,
+            autoCorrect = false
+        ),
+        textStyle = TextStyle(fontSize = 16.sp, color = Color.White),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            cursorColor = AppColors.IranGreenBright
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+/** Port row: label, editable value and −/+ buttons (iOS `Stepper`). */
+@Composable
+private fun SettingsStepperRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onStep: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color.White, fontSize = 16.sp)
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            textStyle = TextStyle(fontSize = 16.sp, color = AppColors.SubtitleText, fontFamily = FontFamily.Monospace),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                cursorColor = AppColors.IranGreenBright
+            ),
+            modifier = Modifier.weight(1f)
+        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color.White.copy(alpha = 0.10f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Remove,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .clickable { onStep(-1) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .size(18.dp)
+            )
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(Color.White.copy(alpha = 0.18f))
+            )
+            Icon(
+                Icons.Default.Add,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .clickable { onStep(1) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .size(18.dp)
+            )
+        }
+    }
 }

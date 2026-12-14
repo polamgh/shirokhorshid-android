@@ -68,6 +68,7 @@ public class VpnManager {
     private volatile String mSecureDnsServer = null;
     private final java.util.List<String[]> mBypassExcludedRoutes = new java.util.ArrayList<>();
     private Thread mTun2SocksThread;
+    private com.psiphon3.azadi.LocalSocksDnsProxy mLocalSocksDnsProxy;
     private WeakReference<VpnServiceBuilderProvider> vpnServiceBuilderProviderRef;
 
     // Initialize the tun2socks logger with the class name and method name
@@ -97,6 +98,8 @@ public class VpnManager {
     public interface VpnServiceBuilderProvider {
         // Return a VpnService.Builder instance to use for creating the VPN interface
         VpnService.Builder vpnServiceBuilder();
+        android.content.Context getContext();
+        boolean protectSocket(java.net.DatagramSocket socket);
     }
 
     // Register a host service
@@ -217,9 +220,12 @@ public class VpnManager {
             // Workaround for https://code.google.com/p/android/issues/detail?id=61096
             Locale.setDefault(new Locale("en"));
 
-            String dnsResolver = mSecureDnsServer != null && !mSecureDnsServer.isEmpty()
-                    ? mSecureDnsServer
-                    : mPrivateAddress.mRouter;
+            // Always point the VPN interface DNS at tun2socks' virtual gateway (mPrivateAddress.mRouter).
+            // Passing a public DoT-capable IP (e.g. 8.8.8.8) causes Android 9+ Opportunistic Private DNS
+            // to upgrade to TCP/853 DoT, bypassing udpgw transparent DNS, Ad Blocker, and Bypass Iran DNS.
+            // Upstream DNS queries sent through udpgw still resolve inside the encrypted Psiphon tunnel
+            // using the user's configured Secure DNS servers (AlternateDNSServers).
+            String dnsResolver = mPrivateAddress.mRouter;
 
             VpnServiceBuilderProvider vpnServiceBuilderProvider = vpnServiceBuilderProviderRef.get();
             if (vpnServiceBuilderProvider == null) {
@@ -457,7 +463,33 @@ public class VpnManager {
             MyLog.e("routeThroughTunnel: socks proxy port is not set");
             return;
         }
-        String socksServerAddress = "127.0.0.1:" + socksProxyPort;
+        int effectiveSocksPort = socksProxyPort;
+        VpnServiceBuilderProvider provider = vpnServiceBuilderProviderRef != null
+                ? vpnServiceBuilderProviderRef.get()
+                : null;
+        if (provider != null && provider.getContext() != null) {
+            try {
+                if (mLocalSocksDnsProxy != null) {
+                    mLocalSocksDnsProxy.stop();
+                    mLocalSocksDnsProxy = null;
+                }
+                final VpnServiceBuilderProvider hostProvider = provider;
+                com.psiphon3.azadi.LocalSocksDnsProxy proxy = new com.psiphon3.azadi.LocalSocksDnsProxy(
+                        provider.getContext().getApplicationContext(),
+                        socksProxyPort,
+                        UDPGW_SERVER_PORT,
+                        hostProvider::protectSocket
+                );
+                int localPort = proxy.start();
+                if (localPort > 0) {
+                    mLocalSocksDnsProxy = proxy;
+                    effectiveSocksPort = localPort;
+                }
+            } catch (Exception e) {
+                MyLog.w("LocalSocksDnsProxy failed to start, falling back to direct SOCKS: " + e);
+            }
+        }
+        String socksServerAddress = "127.0.0.1:" + effectiveSocksPort;
         String udpgwServerAddress = "127.0.0.1:" + UDPGW_SERVER_PORT;
 
         // We may call routeThroughTunnel and stopRouteThroughTunnel more than once within the same
@@ -484,6 +516,10 @@ public class VpnManager {
     public synchronized void stopRouteThroughTunnel() {
         if (isRoutingThroughTunnel.compareAndSet(true, false)) {
             stopTun2Socks();
+        }
+        if (mLocalSocksDnsProxy != null) {
+            mLocalSocksDnsProxy.stop();
+            mLocalSocksDnsProxy = null;
         }
     }
 

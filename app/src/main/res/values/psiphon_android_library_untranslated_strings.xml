@@ -59,6 +59,7 @@
     <string name="cdnFrontingCustomSniPreference" translatable="false">cdnFrontingCustomSniPreference</string>
     <string name="cdnFrontingUseBuiltInScanPreference" translatable="false">cdnFrontingUseBuiltInScanPreference</string>
     <string name="smartFallbackChainPreference" translatable="false">smartFallbackChainPreference</string>
+    <string name="autoRetryOnNoInternetPreference" translatable="false">autoRetryOnNoInternetPreference</string>
     <string name="autoReconnectPreference" translatable="false">autoReconnectPreference</string>
     <string name="connectOnLaunchPreference" translatable="false">connectOnLaunchPreference</string>
     <string name="vpnOnDemandEnabledPreference" translatable="false">vpnOnDemandEnabledPreference</string>
@@ -70,9 +71,14 @@
     <string name="bypassStrictModePreference" translatable="false">bypassStrictModePreference</string>
     <string name="secureDNSModePreference" translatable="false">secureDNSModePreference</string>
     <string name="secureDNSProviderPreference" translatable="false">secureDNSProviderPreference</string>
+    <string name="hasMigratedSecureDNSOptionalDefaultPreference" translatable="false">hasMigratedSecureDNSOptionalDefaultPreference</string>
     <string name="customDoHURLPreference" translatable="false">customDoHURLPreference</string>
     <string name="customDoTHostPreference" translatable="false">customDoTHostPreference</string>
     <string name="blockCleartextDNSPreference" translatable="false">blockCleartextDNSPreference</string>
+    <string name="adBlockerEnabledPreference" translatable="false">adBlockerEnabledPreference</string>
+    <string name="adBlockerBlockTrackersPreference" translatable="false">adBlockerBlockTrackersPreference</string>
+    <string name="adBlockerAllowlistPreference" translatable="false">adBlockerAllowlistPreference</string>
+    <string name="adBlockerCustomBlocklistPreference" translatable="false">adBlockerCustomBlocklistPreference</string>
     <string name="hasAcceptedConnectionDisclaimerPreference" translatable="false">hasAcceptedConnectionDisclaimerPreference</string>
     <string name="hasAcceptedVPNDisclosurePreference" translatable="false">hasAcceptedVPNDisclosurePreference</string>
     <string name="hasCompletedOnboardingPreference" translatable="false">hasCompletedOnboardingPreference</string>

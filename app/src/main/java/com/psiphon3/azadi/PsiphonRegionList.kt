@@ -18,7 +18,7 @@ object PsiphonRegionList {
     /** All countries for which we have assets (names/flags). */
     val allSupported: List<String> = listOf(
         PsiphonConstants.REGION_CODE_ANY,
-        "AE", "AR", "AT", "AU", "BE", "BG", "BR", "CA", "CH", "CL", "CO", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HK", "HR", "HU", "ID", "IE", "IN", "IS", "IT", "JP", "KE", "KR", "LT", "LV", "MX", "MY", "NL", "NO", "NZ", "PL", "PT", "RO", "RS", "SE", "SG", "SK", "TW", "UA", "US", "ZA"
+        "AE", "AR", "AT", "AU", "BE", "BG", "BR", "CA", "CH", "CL", "CO", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HK", "HR", "HU", "ID", "IE", "IN", "IR", "IS", "IT", "JP", "KE", "KR", "LT", "LV", "MX", "MY", "NL", "NO", "NZ", "PL", "PT", "RO", "RS", "SE", "SG", "SK", "TW", "UA", "US", "ZA"
     )
 
     /** Returns currently available regions from preferences, falling back to all supported if empty. */

@@ -27,10 +27,26 @@ apply plugin: 'com.google.gms.google-services'
 // ---------------------------------------------------------------------------
 def embeddedValuesFile = file('src/main/java/com/psiphon3/psiphonlibrary/EmbeddedValues.java')
 
-// Helper: read from env var, then Gradle property, then default.
+// Load optional gitignored .env.secrets for local dev (env vars and -P flags still take priority).
+def localSecretsMap = [:]
+def localSecretsFile = rootProject.file('.env.secrets')
+if (localSecretsFile.exists()) {
+    localSecretsFile.eachLine('UTF-8') { line ->
+        def trimmed = line.trim()
+        if (!trimmed || trimmed.startsWith('#')) return
+        def eq = trimmed.indexOf('=')
+        if (eq > 0) {
+            def k = trimmed.substring(0, eq).trim()
+            def v = trimmed.substring(eq + 1).trim()
+            localSecretsMap[k] = v
+        }
+    }
+}
+
+// Helper: read from env var, then .env.secrets (local override), then Gradle property, then default.
 // Strips wrapping double quotes that Docker --env-file preserves from shell-style .env files.
 def embedded = { String name, String fallback = '' ->
-    def val = System.getenv(name) ?: (project.hasProperty(name) ? project.property(name) : fallback)
+    def val = System.getenv(name) ?: (localSecretsMap[name] ?: (project.hasProperty(name) ? project.property(name) : fallback))
     if (val && val.length() >= 2) {
         def first = val.charAt(0)
         def last = val.charAt(val.length() - 1)
@@ -93,19 +109,31 @@ task generateEmbeddedValues {
         // Escape double quotes in JSON strings for embedding in plain Java literals
         def escapeJava = { String s -> s.replace('"', '\\"') }
 
-        // XOR-encode sensitive values — must match com.psiphon3.psiphonlibrary.internal.Sd.d()
+        // XOR-encode sensitive values — must match com.psiphon3.psiphonlibrary.internal.Sd.d().
+        // Emit Latin-1 string literals so long 25+25 remote/obfuscated server list URLs stay under
+        // the 64 KB Java static-initializer limit.
         def encodeBytes = { String text, int seed ->
             if (text == null || text.isEmpty()) {
                 return 'new byte[0]'
             }
             def bytes = text.getBytes('UTF-8')
-            def parts = []
+            def chunks = []
+            def literal = new StringBuilder()
             bytes.eachWithIndex { byte b, int i ->
                 int k = (seed ^ (i * 31) ^ (i >>> 3)) & 0xFF
                 int v = (b & 0xFF) ^ k
-                parts << "((byte)${v})"
+                if (v >= 0x20 && v < 0x7F && v != 0x22 && v != 0x5C) {
+                    literal.append((char) v)
+                } else {
+                    literal.append('\\').append(String.format('%03o', v))
+                }
+                if ((i + 1) % 16000 == 0) {
+                    chunks << literal.toString()
+                    literal.setLength(0)
+                }
             }
-            return "new byte[]{${parts.join(', ')}}"
+            if (literal.length() > 0) chunks << literal.toString()
+            return "com.psiphon3.psiphonlibrary.internal.Sd.b(${chunks.collect { '"' + it + '"' }.join(', ')})"
         }
 
         def seedPropagation = 0x5A
@@ -433,7 +461,11 @@ dependencies {
     implementation files('libs/jackson-core-2.2.0.jar')
     implementation files('libs/achartengine-1.0.0.jar')
     implementation files('libs/snakeyaml-1.10-android.jar')
-    implementation 'ca.psiphon:psiphontunnel:2.0.38'
+    if (file('libs/ca.psiphon.aar').exists()) {
+        implementation files('libs/ca.psiphon.aar')
+    } else {
+        implementation 'ca.psiphon:psiphontunnel:2.0.38'
+    }
 
     implementation project(':tray')
 

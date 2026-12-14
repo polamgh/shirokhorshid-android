@@ -9,6 +9,11 @@ LOCAL_CFLAGS += -DBADVPN_THREAD_SAFE=0 -DBADVPN_LINUX -DBADVPN_BREACTOR_BADVPN -
 LOCAL_CFLAGS += -DBADVPN_USE_SELFPIPE -DBADVPN_USE_EPOLL
 LOCAL_CFLAGS += -DBADVPN_LITTLE_ENDIAN
 LOCAL_CFLAGS += -DPSIPHON
+# tun2socks is started again inside the same VPN service process on every
+# reconnect. badvpn's debug-only ASSERTs (BNetwork_GlobalInit, BTime_Init, ...)
+# abort on a second init, so debug builds crashed where release builds (which
+# already get NDEBUG from ndk-build) keep working. Build both the same way.
+LOCAL_CFLAGS += -DNDEBUG
 
 LOCAL_C_INCLUDES:= \
         $(LOCAL_PATH) \

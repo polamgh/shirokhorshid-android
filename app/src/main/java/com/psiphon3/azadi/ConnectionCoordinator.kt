@@ -4,6 +4,7 @@ import android.content.Context
 import com.psiphon3.TunnelState
 import com.psiphon3.psiphonlibrary.TunnelServiceInteractor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,10 +12,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import net.grandcentrix.tray.AppPreferences
 
+/** Why the last connect attempt failed (drives the dashboard error notice, like iOS). */
+enum class ConnectionErrorKind { NO_CONFIG, CONDUIT_BLOCKED, VPN_PERMISSION, INTERNET_TEST_FAILED, PSIPHON_FAILED, OTHER }
+
 data class ConnectionUiState(
     val fallbackStepLabel: String? = null,
+    val fallbackStepIndex: Int = 0,
+    val fallbackStepTotal: Int = 0,
+    /** True from the connect tap until the attempt chain finishes (keeps the UI on "Connecting"). */
+    val connectInProgress: Boolean = false,
     val connectedProtocol: String? = null,
     val errorMessage: String? = null,
+    val errorKind: ConnectionErrorKind? = null,
     val diagnosticsSummary: String? = null,
     val pingMs: Long = -1,
     val findBestRunning: Boolean = false,
@@ -43,8 +52,12 @@ class ConnectionCoordinator(
         _uiState.value = _uiState.value.copy(
             connectedProtocol = null,
             errorMessage = null,
+            errorKind = null,
             diagnosticsSummary = null,
             fallbackStepLabel = null,
+            fallbackStepIndex = 0,
+            fallbackStepTotal = 0,
+            connectInProgress = false,
             proxyOnlyAddress = null,
             qualityReport = null,
             leakSummary = null,
@@ -70,7 +83,8 @@ class ConnectionCoordinator(
         if (!settings.hasAcceptedConnectionDisclaimer) {
             AzadiEventLogger.log("CONNECT_BLOCKED_PENDING_DISCLAIMER")
             _uiState.value = _uiState.value.copy(
-                errorMessage = context.getString(com.psiphon3.R.string.azadi_disclaimer_required)
+                errorMessage = context.getString(com.psiphon3.R.string.azadi_disclaimer_required),
+                errorKind = ConnectionErrorKind.OTHER
             )
             return false
         }
@@ -79,7 +93,8 @@ class ConnectionCoordinator(
             val installed = ConfigManager.ensureBundledConfig(context)
             if (!installed) {
                 _uiState.value = _uiState.value.copy(
-                    errorMessage = context.getString(com.psiphon3.R.string.azadi_no_config)
+                    errorMessage = context.getString(com.psiphon3.R.string.azadi_no_config),
+                errorKind = ConnectionErrorKind.NO_CONFIG
                 )
                 return false
             }
@@ -89,7 +104,8 @@ class ConnectionCoordinator(
         if (settings.protocolSelection == "conduit" && !settingsStore.conduitConnectAllowed()) {
             AzadiEventLogger.log("CONDUIT_BLOCKED_MISSING_KEYS")
             _uiState.value = _uiState.value.copy(
-                errorMessage = context.getString(com.psiphon3.R.string.azadi_conduit_blocked)
+                errorMessage = context.getString(com.psiphon3.R.string.azadi_conduit_blocked),
+                errorKind = ConnectionErrorKind.CONDUIT_BLOCKED
             )
             return false
         }
@@ -98,7 +114,8 @@ class ConnectionCoordinator(
             if (!NetworkUtils.isOnWifi(context)) {
                 AzadiEventLogger.log("PROXY_ONLY_BLOCKED_NO_WIFI")
                 _uiState.value = _uiState.value.copy(
-                    errorMessage = context.getString(com.psiphon3.R.string.azadi_proxy_only_wifi_required)
+                    errorMessage = context.getString(com.psiphon3.R.string.azadi_proxy_only_wifi_required),
+                errorKind = ConnectionErrorKind.OTHER
                 )
                 return false
             }
@@ -106,7 +123,8 @@ class ConnectionCoordinator(
             if (wifiIp == null) {
                 AzadiEventLogger.log("PROXY_ONLY_BLOCKED_NO_WIFI")
                 _uiState.value = _uiState.value.copy(
-                    errorMessage = context.getString(com.psiphon3.R.string.azadi_proxy_only_wifi_required)
+                    errorMessage = context.getString(com.psiphon3.R.string.azadi_proxy_only_wifi_required),
+                errorKind = ConnectionErrorKind.OTHER
                 )
                 return false
             }
@@ -130,18 +148,33 @@ class ConnectionCoordinator(
         AzadiEventLogger.log("VPN_START_REQUESTED")
         AzadiEventLogger.log("PSIPHON_CORE_SELECTED", settings.protocolSelection)
 
-        _uiState.value = _uiState.value.copy(fallbackStepLabel = null, errorMessage = null)
+        _uiState.value = _uiState.value.copy(fallbackStepLabel = null, errorMessage = null, errorKind = null)
 
-        val connected = connectWithInternetVerification(
-            settings,
-            startTunnel,
-            stopTunnel,
-            awaitTunnelState
-        )
+        _uiState.value = _uiState.value.copy(connectInProgress = true)
+        val connected = try {
+            connectWithInternetVerification(
+                settings,
+                startTunnel,
+                stopTunnel,
+                awaitTunnelState
+            )
+        } finally {
+            _uiState.value = _uiState.value.copy(
+                connectInProgress = false,
+                fallbackStepLabel = null,
+                fallbackStepIndex = 0,
+                fallbackStepTotal = 0
+            )
+        }
 
         if (!connected) {
             _uiState.value = _uiState.value.copy(
-                errorMessage = context.getString(com.psiphon3.R.string.azadi_no_internet)
+                errorMessage = context.getString(com.psiphon3.R.string.azadi_no_internet),
+                errorKind = if (lastFailureWasNoInternet) {
+                    ConnectionErrorKind.INTERNET_TEST_FAILED
+                } else {
+                    ConnectionErrorKind.PSIPHON_FAILED
+                }
             )
             FirebaseAnalyticsManager.logVpnConnectFailed(settings.protocolSelection, "no_internet")
             return false
@@ -153,7 +186,8 @@ class ConnectionCoordinator(
             ?: ProtocolDisplay.formatTransportSelection(settingsStore.load().protocolSelection)
         _uiState.value = _uiState.value.copy(
             connectedProtocol = protocol,
-            errorMessage = null
+            errorMessage = null,
+            errorKind = null
         )
         AzadiEventLogger.log("PSIPHON_TUNNEL_ESTABLISHED", protocol)
         AzadiEventLogger.log("TUNNEL_CONNECTED", protocol)
@@ -190,69 +224,99 @@ class ConnectionCoordinator(
             FallbackChainController.internetAwareAttemptsFor(original)
         }
 
-        if (attempts.size > 1) {
+        if (attempts.count { !it.recoveryOnly } > 1) {
             AzadiEventLogger.log("INTERNET_VERIFY_CHAIN_STARTED", "steps=${attempts.size}")
         }
 
-        for ((index, step) in attempts.withIndex()) {
-            val label = "${step.protocolSelection} + beast=${step.beastMode}"
-            _uiState.value = _uiState.value.copy(fallbackStepLabel = label, errorMessage = null)
-            AzadiEventLogger.log("FALLBACK_ATTEMPT", "step=${index + 1}/$label")
+        var sawNoInternet = false
+        lastFailureWasNoInternet = false
+        try {
+            for ((index, step) in attempts.withIndex()) {
+                // Recovery-only routes are for "tunnel up, no internet" (iOS smart recovery).
+                if (step.recoveryOnly && !sawNoInternet) continue
+                val label = "${step.protocolSelection} + beast=${step.beastMode}"
+                _uiState.value = _uiState.value.copy(
+                    fallbackStepLabel = label,
+                    fallbackStepIndex = index + 1,
+                    fallbackStepTotal = attempts.size,
+                    errorMessage = null,
+                    errorKind = null
+                )
+                AzadiEventLogger.log("FALLBACK_ATTEMPT", "step=${index + 1}/${attempts.size} $label")
 
-            val trial = original.copy(
-                protocolSelection = step.protocolSelection,
-                beastModeEnabled = step.beastMode
-            )
-            settingsStore.save(trial)
-            prefs.put(protocolKey, step.protocolSelection)
-            prefs.put(beastKey, step.beastMode)
+                // The egress region is re-read per attempt so a region reset is not written back.
+                val current = settingsStore.load()
+                val trial = original.copy(
+                    protocolSelection = step.protocolSelection,
+                    beastModeEnabled = step.beastMode,
+                    egressRegion = current.egressRegion
+                )
+                settingsStore.save(trial)
+                prefs.put(protocolKey, step.protocolSelection)
+                prefs.put(beastKey, step.beastMode)
 
-            val before = awaitTunnelState()
-            if (before.isRunning) {
+                val before = awaitTunnelState()
+                if (before.isRunning) {
+                    stopTunnel()
+                    delay(2000)
+                }
+                if (!startTunnel()) {
+                    AzadiEventLogger.log("VPN_PERMISSION_DENIED")
+                    continue
+                }
+                AzadiEventLogger.log("ANDROID_VPN_SERVICE_STARTED")
+                AzadiEventLogger.log("PSIPHON_START_REQUESTED")
+
+                val tunnelUp = waitForConnected(awaitTunnelState, step.timeoutSeconds * 1000, label)
+                if (!tunnelUp) {
+                    lastFailureWasNoInternet = false
+                    AzadiEventLogger.log("FALLBACK_FAILED", "reason=tunnel_timeout label=$label")
+                    continue
+                }
+
+                delay(2500)
+
+                val region = awaitTunnelState().connectionData()?.clientRegion()
+                val diag = withContext(Dispatchers.IO) {
+                    PostConnectDiagnostics.run(step.protocolSelection, region)
+                }
+
+                if (diag.internetOk) {
+                    AzadiEventLogger.log("INTERNET_VERIFY_PASSED", label)
+                    AzadiEventLogger.log("FALLBACK_SUCCESS", label)
+                    return true
+                }
+
+                sawNoInternet = true
+                lastFailureWasNoInternet = true
+                AzadiEventLogger.log("INTERNET_VERIFY_FAILED", label)
+                AzadiEventLogger.log("INTERNET_TEST_FAILED", "attempt=${index + 1} label=$label")
                 stopTunnel()
-                delay(1000)
-            }
-            if (!startTunnel()) {
-                AzadiEventLogger.log("VPN_PERMISSION_DENIED")
-                continue
-            }
-            AzadiEventLogger.log("ANDROID_VPN_SERVICE_STARTED")
-            AzadiEventLogger.log("PSIPHON_START_REQUESTED")
-
-            val tunnelUp = waitForConnected(awaitTunnelState, step.timeoutSeconds * 1000, label)
-            if (!tunnelUp) {
-                AzadiEventLogger.log("FALLBACK_FAILED", "reason=tunnel_timeout label=$label")
-                continue
+                delay(2000)
             }
 
-            delay(2500)
-
-            val region = awaitTunnelState().connectionData()?.clientRegion()
-            val diag = withContext(Dispatchers.IO) {
-                PostConnectDiagnostics.run(step.protocolSelection, region)
+            AzadiEventLogger.log("FALLBACK_EXHAUSTED")
+            AzadiEventLogger.log("INTERNET_VERIFY_EXHAUSTED")
+            return false
+        } finally {
+            // Trials never change the user's saved choices (iOS uses a session-only overlay):
+            // the running tunnel keeps the working route, the saved settings go back.
+            withContext(NonCancellable) {
+                val latest = settingsStore.load()
+                settingsStore.save(
+                    latest.copy(
+                        protocolSelection = original.protocolSelection,
+                        beastModeEnabled = original.beastModeEnabled
+                    )
+                )
+                prefs.put(protocolKey, original.protocolSelection)
+                prefs.put(beastKey, original.beastModeEnabled)
             }
-
-            if (diag.internetOk) {
-                AzadiEventLogger.log("INTERNET_VERIFY_PASSED", label)
-                AzadiEventLogger.log("FALLBACK_SUCCESS", label)
-                _uiState.value = _uiState.value.copy(fallbackStepLabel = null)
-                return true
-            }
-
-            AzadiEventLogger.log("INTERNET_VERIFY_FAILED", label)
-            AzadiEventLogger.log("INTERNET_TEST_FAILED", "attempt=${index + 1} label=$label")
-            stopTunnel()
-            delay(1000)
         }
-
-        settingsStore.save(original)
-        prefs.put(protocolKey, original.protocolSelection)
-        prefs.put(beastKey, original.beastModeEnabled)
-        _uiState.value = _uiState.value.copy(fallbackStepLabel = null)
-        AzadiEventLogger.log("FALLBACK_EXHAUSTED")
-        AzadiEventLogger.log("INTERNET_VERIFY_EXHAUSTED")
-        return false
     }
+
+    @Volatile
+    private var lastFailureWasNoInternet = false
 
     private suspend fun waitForConnected(
         awaitTunnelState: suspend () -> TunnelState,

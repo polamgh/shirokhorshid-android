@@ -11,7 +11,9 @@ data class PublicGeoInfo(
     val ip: String = "—",
     val city: String = "",
     val countryName: String = "",
-    val countryCode: String = ""
+    val countryCode: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null
 ) {
     fun hasLocation(): Boolean = city.isNotBlank() || countryName.isNotBlank()
 
@@ -78,7 +80,9 @@ object PublicGeoLookup {
             ip = json.optString("ip"),
             city = json.optString("city"),
             countryName = json.optString("country"),
-            countryCode = json.optString("country_code")
+            countryCode = json.optString("country_code"),
+            latitude = json.optCoordinate("latitude"),
+            longitude = json.optCoordinate("longitude")
         )
     }
 
@@ -88,7 +92,9 @@ object PublicGeoLookup {
             ip = json.optString("ipAddress"),
             city = json.optString("cityName"),
             countryName = json.optString("countryName"),
-            countryCode = json.optString("countryCode")
+            countryCode = json.optString("countryCode"),
+            latitude = json.optCoordinate("latitude"),
+            longitude = json.optCoordinate("longitude")
         )
     }
 
@@ -99,7 +105,9 @@ object PublicGeoLookup {
             ip = json.optString("ip"),
             city = json.optString("city"),
             countryName = json.optString("country_name"),
-            countryCode = json.optString("country_code")
+            countryCode = json.optString("country_code"),
+            latitude = json.optCoordinate("latitude"),
+            longitude = json.optCoordinate("longitude")
         )
     }
 
@@ -136,7 +144,9 @@ object PublicGeoLookup {
             ip = incoming.ip.takeIf { it.isNotBlank() && it != "—" } ?: current.ip,
             city = incoming.city.takeIf { it.isNotBlank() } ?: current.city,
             countryName = incoming.countryName.takeIf { it.isNotBlank() } ?: current.countryName,
-            countryCode = incoming.countryCode.takeIf { it.isNotBlank() } ?: current.countryCode
+            countryCode = incoming.countryCode.takeIf { it.isNotBlank() } ?: current.countryCode,
+            latitude = incoming.latitude ?: current.latitude,
+            longitude = incoming.longitude ?: current.longitude
         )
     }
 
@@ -145,7 +155,20 @@ object PublicGeoLookup {
         val city = info.city.trim()
         val code = info.countryCode.trim().uppercase(Locale.US)
         val country = localizedCountryName(info.countryName.trim(), code)
-        return PublicGeoInfo(ip = ip, city = city, countryName = country, countryCode = code)
+        return PublicGeoInfo(
+            ip = ip,
+            city = city,
+            countryName = country,
+            countryCode = code,
+            latitude = info.latitude,
+            longitude = info.longitude
+        )
+    }
+
+    private fun JSONObject.optCoordinate(name: String): Double? {
+        if (!has(name) || isNull(name)) return null
+        val value = optDouble(name, Double.NaN)
+        return value.takeIf { !it.isNaN() }
     }
 
     private fun localizedCountryName(countryName: String, countryCode: String): String {

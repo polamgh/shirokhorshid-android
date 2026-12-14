@@ -51,6 +51,68 @@ object BypassRoutes {
     @JvmStatic
     fun parseBlob(blob: String): List<BypassRoute> = parseList(tokenize(blob))
 
+    /**
+     * Exact, lossless IPv4 CIDR aggregation: merges overlapping and contiguous networks into the
+     * minimal set of power-of-two CIDR blocks covering the exact same set of IPv4 addresses.
+     */
+    @JvmStatic
+    fun aggregate(routes: List<BypassRoute>): List<BypassRoute> {
+        if (routes.size <= 1) return routes
+
+        val intervals = ArrayList<LongArray>(routes.size)
+        for (r in routes) {
+            val octets = ipv4Octets(r.address) ?: continue
+            val raw = (octets[0].toLong() shl 24) or
+                (octets[1].toLong() shl 16) or
+                (octets[2].toLong() shl 8) or
+                octets[3].toLong()
+            val mask = prefixToMask(r.prefix)
+            val start = raw and mask
+            val size = if (r.prefix == 0) 0x1_0000_0000L else (1L shl (32 - r.prefix))
+            val end = start + size - 1L
+            intervals.add(longArrayOf(start, end))
+        }
+        if (intervals.isEmpty()) return emptyList()
+
+        intervals.sortWith(compareBy<LongArray> { it[0] }.thenBy { it[1] })
+
+        val merged = ArrayList<LongArray>(intervals.size)
+        var curStart = intervals[0][0]
+        var curEnd = intervals[0][1]
+        for (i in 1 until intervals.size) {
+            val nextStart = intervals[i][0]
+            val nextEnd = intervals[i][1]
+            if (nextStart <= curEnd + 1L) {
+                if (nextEnd > curEnd) curEnd = nextEnd
+            } else {
+                merged.add(longArrayOf(curStart, curEnd))
+                curStart = nextStart
+                curEnd = nextEnd
+            }
+        }
+        merged.add(longArrayOf(curStart, curEnd))
+
+        val out = ArrayList<BypassRoute>(merged.size)
+        for (iv in merged) {
+            var pos = iv[0]
+            val end = iv[1]
+            while (pos <= end) {
+                val remaining = end - pos + 1L
+                val maxAlign = if (pos == 0L) 32 else java.lang.Long.numberOfTrailingZeros(pos).coerceAtMost(32)
+                var hostBits = maxAlign
+                while (hostBits > 0 && (1L shl hostBits) > remaining) {
+                    hostBits--
+                }
+                val prefix = 32 - hostBits
+                val mask = prefixToMask(prefix)
+                out.add(BypassRoute(address = dotted(pos), mask = dotted(mask), prefix = prefix))
+                val step = if (hostBits == 32) 0x1_0000_0000L else (1L shl hostBits)
+                pos += step
+            }
+        }
+        return out
+    }
+
     private fun ipv4Octets(ip: String): List<Int>? {
         val comps = ip.split('.')
         if (comps.size != 4) return null

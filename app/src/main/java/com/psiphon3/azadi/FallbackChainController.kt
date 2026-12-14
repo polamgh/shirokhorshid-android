@@ -8,31 +8,31 @@ import net.grandcentrix.tray.AppPreferences
 data class FallbackStep(
     val protocolSelection: String,
     val beastMode: Boolean,
-    val timeoutSeconds: Long
+    val timeoutSeconds: Long,
+    /** Only tried after a tunnel came up but the internet check failed (iOS smart recovery). */
+    val recoveryOnly: Boolean = false
 )
 
 object FallbackChainController {
-    private val escapeHatches = listOf(
-        FallbackStep("cdn_fronting", beastMode = true, timeoutSeconds = 120),
-        FallbackStep("auto", beastMode = true, timeoutSeconds = 120),
-        FallbackStep("direct", beastMode = false, timeoutSeconds = 120)
-    )
+    private fun autoBeast(recovery: Boolean = false) = FallbackStep("auto", beastMode = true, timeoutSeconds = 120, recoveryOnly = recovery)
+    private fun cdn(recovery: Boolean = false) = FallbackStep("cdn_fronting", beastMode = true, timeoutSeconds = 120, recoveryOnly = recovery)
+    private fun direct(recovery: Boolean = false) = FallbackStep("direct", beastMode = false, timeoutSeconds = 120, recoveryOnly = recovery)
 
-    fun stepsFor(protocolSelection: String): List<FallbackStep> {
-        val cdn = FallbackStep("cdn_fronting", beastMode = true, timeoutSeconds = 120)
-        val auto = FallbackStep("auto", beastMode = true, timeoutSeconds = 120)
-        val direct = FallbackStep("direct", beastMode = false, timeoutSeconds = 120)
-        return when (protocolSelection) {
-            "cdn_fronting" -> listOf(cdn, auto, direct)
-            "auto" -> listOf(cdn, direct)
-            "direct" -> listOf(direct)
-            else -> emptyList()
-        }
+    /** Transport chain per selection, in the same order as the iOS app. */
+    fun stepsFor(protocolSelection: String): List<FallbackStep> = when (protocolSelection) {
+        "auto" -> listOf(autoBeast(), cdn(), direct())
+        "cdn_fronting" -> listOf(cdn(), autoBeast(), direct())
+        "direct" -> listOf(direct())
+        else -> emptyList()
     }
 
     /**
-     * Ordered connection attempts: user selection first, then smart chain, then escape routes.
-     * Used after tunnel connect to verify real internet and retry with another transport if needed.
+     * Ordered connection attempts.
+     *
+     * - Smart fallback on (and not Conduit): the transport chain for the selection.
+     * - Otherwise: only the user's own selection.
+     * - Smart recovery on: extra routes that are tried only when a tunnel connected but the
+     *   internet check failed (transport chain, Auto+Beast, Direct).
      */
     fun internetAwareAttemptsFor(settings: AzadiSettings): List<FallbackStep> {
         val seen = LinkedHashSet<Pair<String, Boolean>>()
@@ -43,13 +43,19 @@ object FallbackChainController {
             if (seen.add(key)) out.add(step)
         }
 
-        add(FallbackStep(settings.protocolSelection, settings.beastModeEnabled, 120))
-
-        if (settings.smartFallbackChainEnabled && settings.protocolSelection != "conduit") {
-            stepsFor(settings.protocolSelection).forEach(::add)
+        val isConduit = settings.protocolSelection == "conduit"
+        val chain = if (settings.smartFallbackChainEnabled && !isConduit) stepsFor(settings.protocolSelection) else emptyList()
+        if (chain.isEmpty()) {
+            add(FallbackStep(settings.protocolSelection, settings.beastModeEnabled, 120))
+        } else {
+            chain.forEach(::add)
         }
 
-        escapeHatches.forEach(::add)
+        if (settings.autoRetryOnNoInternet && !isConduit) {
+            stepsFor(settings.protocolSelection).forEach { add(it.copy(recoveryOnly = true)) }
+            add(autoBeast(recovery = true))
+            add(direct(recovery = true))
+        }
         return out
     }
 

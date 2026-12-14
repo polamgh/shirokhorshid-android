@@ -17,6 +17,8 @@ data class AzadiSettings(
     val cdnFrontingUseBuiltInScan: Boolean = true,
     val beastModeEnabled: Boolean = true,
     val smartFallbackChainEnabled: Boolean = true,
+    /** iOS "Smart recovery (no internet)": retry other routes when the tunnel is up but sites do not load. */
+    val autoRetryOnNoInternet: Boolean = true,
     val disableTimeouts: Boolean = false,
     val autoReconnect: Boolean = true,
     val connectOnLaunch: Boolean = false,
@@ -38,11 +40,15 @@ data class AzadiSettings(
     val bypassCustomRoutes: String = "",
     val bypassDomains: String = "",
     val bypassStrictModeEnabled: Boolean = false,
-    val secureDNSMode: String = "doh",
-    val secureDNSProvider: String = "google",
+    val secureDNSMode: String = "off",
+    val secureDNSProvider: String = "cloudflare",
     val customDoHURL: String = "",
     val customDoTHost: String = "",
-    val blockCleartextDNS: Boolean = false
+    val blockCleartextDNS: Boolean = false,
+    val adBlockerEnabled: Boolean = false,
+    val adBlockerBlockTrackers: Boolean = true,
+    val adBlockerAllowlist: String = "",
+    val adBlockerCustomBlocklist: String = ""
 )
 
 enum class ReconnectMode {
@@ -55,6 +61,7 @@ enum class SettingsDestination {
     ROOT,
     LOGS,
     BYPASS_IRAN,
+    AD_BLOCKER,
     SECURE_DNS,
     PROXY_ONLY,
     SHARE_PROXY,

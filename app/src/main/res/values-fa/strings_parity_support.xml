@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Support screen: Google Play purchase feedback (Android only; iOS shows none). -->
+    <string name="parity_support_purchase_failed">خرید کامل نشد. لطفاً دوباره تلاش کنید.</string>
+    <string name="parity_support_purchase_pending">خرید شما در Google Play در انتظار تأیید است.</string>
+</resources>

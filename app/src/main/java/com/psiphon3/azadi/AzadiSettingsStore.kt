@@ -37,17 +37,7 @@ class AzadiSettingsStore(context: Context) {
         }
     }
 
-    /** Upgrade legacy off/cloudflare defaults to DoH Google. */
-    private fun migrateSecureDnsDefaults() {
-        val modeKey = key(R.string.secureDNSModePreference)
-        val providerKey = key(R.string.secureDNSProviderPreference)
-        val mode = prefs.getString(modeKey, "doh").orEmpty()
-        val provider = prefs.getString(providerKey, "google").orEmpty()
-        if (mode == "off" && provider == "cloudflare") {
-            prefs.put(modeKey, "doh")
-            prefs.put(providerKey, "google")
-        }
-    }
+    private fun migrateSecureDnsDefaults() = migrateSecureDnsOptionalDefault(appContext, prefs)
 
     private fun loadInternal(): AzadiSettings = AzadiSettings(
         egressRegion = prefs.getString(key(R.string.egressRegionPreference), PsiphonConstants.REGION_CODE_ANY).orEmpty(),
@@ -66,6 +56,7 @@ class AzadiSettingsStore(context: Context) {
         cdnFrontingUseBuiltInScan = prefs.getBoolean(key(R.string.cdnFrontingUseBuiltInScanPreference), true),
         beastModeEnabled = prefs.getBoolean(key(R.string.beastModePreference), true),
         smartFallbackChainEnabled = prefs.getBoolean(key(R.string.smartFallbackChainPreference), true),
+        autoRetryOnNoInternet = prefs.getBoolean(key(R.string.autoRetryOnNoInternetPreference), true),
         disableTimeouts = prefs.getBoolean(key(R.string.disableTimeoutsPreference), false),
         autoReconnect = prefs.getBoolean(key(R.string.autoReconnectPreference), true),
         connectOnLaunch = prefs.getBoolean(key(R.string.connectOnLaunchPreference), false),
@@ -87,11 +78,15 @@ class AzadiSettingsStore(context: Context) {
         bypassCustomRoutes = prefs.getString(key(R.string.bypassCustomRoutesPreference), "").orEmpty(),
         bypassDomains = prefs.getString(key(R.string.bypassDomainsPreference), "").orEmpty(),
         bypassStrictModeEnabled = prefs.getBoolean(key(R.string.bypassStrictModePreference), false),
-        secureDNSMode = prefs.getString(key(R.string.secureDNSModePreference), "doh").orEmpty().ifEmpty { "doh" },
-        secureDNSProvider = prefs.getString(key(R.string.secureDNSProviderPreference), "google").orEmpty().ifEmpty { "google" },
+        secureDNSMode = prefs.getString(key(R.string.secureDNSModePreference), "off").orEmpty().ifEmpty { "off" },
+        secureDNSProvider = prefs.getString(key(R.string.secureDNSProviderPreference), "cloudflare").orEmpty().ifEmpty { "cloudflare" },
         customDoHURL = prefs.getString(key(R.string.customDoHURLPreference), "").orEmpty(),
         customDoTHost = prefs.getString(key(R.string.customDoTHostPreference), "").orEmpty(),
-        blockCleartextDNS = prefs.getBoolean(key(R.string.blockCleartextDNSPreference), false)
+        blockCleartextDNS = prefs.getBoolean(key(R.string.blockCleartextDNSPreference), false),
+        adBlockerEnabled = prefs.getBoolean(key(R.string.adBlockerEnabledPreference), false),
+        adBlockerBlockTrackers = prefs.getBoolean(key(R.string.adBlockerBlockTrackersPreference), true),
+        adBlockerAllowlist = prefs.getString(key(R.string.adBlockerAllowlistPreference), "").orEmpty(),
+        adBlockerCustomBlocklist = prefs.getString(key(R.string.adBlockerCustomBlocklistPreference), "").orEmpty()
     )
 
     fun saveUpstreamProxy(settings: AzadiSettings) {
@@ -123,6 +118,7 @@ class AzadiSettingsStore(context: Context) {
         prefs.put(key(R.string.cdnFrontingUseBuiltInScanPreference), settings.cdnFrontingUseBuiltInScan)
         prefs.put(key(R.string.beastModePreference), settings.beastModeEnabled)
         prefs.put(key(R.string.smartFallbackChainPreference), settings.smartFallbackChainEnabled)
+        prefs.put(key(R.string.autoRetryOnNoInternetPreference), settings.autoRetryOnNoInternet)
         prefs.put(key(R.string.disableTimeoutsPreference), settings.disableTimeouts)
         prefs.put(key(R.string.autoReconnectPreference), settings.autoReconnect)
         prefs.put(key(R.string.connectOnLaunchPreference), settings.connectOnLaunch)
@@ -151,6 +147,11 @@ class AzadiSettingsStore(context: Context) {
         prefs.put(key(R.string.customDoHURLPreference), settings.customDoHURL)
         prefs.put(key(R.string.customDoTHostPreference), settings.customDoTHost)
         prefs.put(key(R.string.blockCleartextDNSPreference), settings.blockCleartextDNS)
+        prefs.put(key(R.string.adBlockerEnabledPreference), settings.adBlockerEnabled)
+        prefs.put(key(R.string.adBlockerBlockTrackersPreference), settings.adBlockerBlockTrackers)
+        prefs.put(key(R.string.adBlockerAllowlistPreference), settings.adBlockerAllowlist)
+        prefs.put(key(R.string.adBlockerCustomBlocklistPreference), settings.adBlockerCustomBlocklist)
+        AdBlockerEngine.bumpRevision(appContext)
     }
 
     fun saveField(settings: AzadiSettings, block: (AzadiSettings) -> AzadiSettings): AzadiSettings {
@@ -176,5 +177,23 @@ class AzadiSettingsStore(context: Context) {
         )
         save(fresh)
         return fresh
+    }
+
+    companion object {
+        /**
+         * Secure DNS is optional and off by default, like iOS (`SharedSettingsMigration`).
+         * Earlier Android builds forced DoH on for everyone, so the stored mode is switched to
+         * Off exactly once; a mode the user picks afterwards is kept.
+         */
+        @JvmStatic
+        fun migrateSecureDnsOptionalDefault(context: Context) =
+            migrateSecureDnsOptionalDefault(context.applicationContext, AppPreferences(context.applicationContext))
+
+        private fun migrateSecureDnsOptionalDefault(context: Context, prefs: AppPreferences) {
+            val flagKey = context.getString(R.string.hasMigratedSecureDNSOptionalDefaultPreference)
+            if (prefs.getBoolean(flagKey, false)) return
+            prefs.put(context.getString(R.string.secureDNSModePreference), "off")
+            prefs.put(flagKey, true)
+        }
     }
 }

@@ -7,6 +7,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.text.font.FontFamily
+import com.psiphon3.ui.AzadiIconTile
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,14 +35,25 @@ val AzadiWarningOrange = Color(0xFFFF9500)
 val AzadiActionBlue = Color(0xFF0A84FF)
 val AzadiDestructiveRed = Color(0xFFFF453A)
 
+/** iOS `SettingsSectionHeader`: small semibold caption with an optional green glyph. */
 @Composable
-fun AzadiSectionHeader(title: String, modifier: Modifier = Modifier) {
-    Text(
-        text = title,
-        color = AppColors.SubtitleText,
-        fontSize = 13.sp,
-        modifier = modifier.padding(start = 4.dp, bottom = 8.dp, top = 12.dp)
-    )
+fun AzadiSectionHeader(title: String, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+    Row(
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp, top = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = AppColors.IranGreenBright, modifier = Modifier.size(15.dp))
+        }
+        Text(
+            text = title,
+            color = AppColors.SubtitleText,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
 }
 
 @Composable
@@ -54,6 +69,28 @@ fun AzadiDivider() {
     )
 }
 
+/** iOS `SettingsRowLabel`: optional icon tile, title and footnote subtitle. */
+@Composable
+private fun RowScope.AzadiRowLabel(
+    title: String,
+    icon: ImageVector?,
+    tint: Color,
+    subtitle: String? = null,
+    titleColor: Color = Color.White
+) {
+    if (icon != null) {
+        AzadiIconTile(icon = icon, tint = tint)
+        Spacer(Modifier.width(12.dp))
+    }
+    Column(modifier = Modifier.weight(1f)) {
+        Text(title, color = titleColor, fontSize = 16.sp, lineHeight = 21.sp)
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = AppColors.SubtitleText, fontSize = 13.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
 @Composable
 fun AzadiToggleRow(
     label: String,
@@ -62,72 +99,109 @@ fun AzadiToggleRow(
     subtitle: String? = null,
     warning: String? = null,
     modifier: Modifier = Modifier,
-    testTag: String? = null
+    testTag: String? = null,
+    icon: ImageVector? = null,
+    tint: Color = AppColors.TintGray,
+    enabled: Boolean = true
 ) {
     Column(
         modifier = modifier
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            AzadiRowLabel(title = label, icon = icon, tint = tint)
+            Spacer(Modifier.width(8.dp))
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = AppColors.ConnectedGreen,
+                    checkedTrackColor = AppColors.Success,
+                    checkedBorderColor = Color.Transparent,
                     uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color.Gray.copy(alpha = 0.5f)
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                    uncheckedBorderColor = Color.Transparent
                 )
             )
         }
         if (!subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(subtitle, color = AppColors.SubtitleText, fontSize = 13.sp, lineHeight = 18.sp)
         }
         if (!warning.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(warning, color = AzadiWarningOrange, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }
 
 @Composable
-fun AzadiPickerRow(label: String, value: String, onClick: () -> Unit) {
+fun AzadiPickerRow(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    icon: ImageVector? = null,
+    tint: Color = AppColors.TintGray,
+    testTag: String? = null,
+    /** true = opens another screen/sheet (gray value + chevron); false = inline menu (green value). */
+    navigation: Boolean = false
+) {
     Row(
         modifier = Modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color.White, fontSize = 16.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(value, color = AppColors.SubtitleText, fontSize = 16.sp)
-            Spacer(Modifier.width(4.dp))
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = AppColors.SubtitleText, modifier = Modifier.size(20.dp))
+        AzadiRowLabel(title = label, icon = icon, tint = tint)
+        Spacer(Modifier.width(8.dp))
+        val valueColor = if (navigation) AppColors.SubtitleText else AppColors.IranGreenBright
+        Text(value, color = valueColor, fontSize = 16.sp, maxLines = 1)
+        Spacer(Modifier.width(4.dp))
+        if (navigation) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = AppColors.SubtitleText.copy(alpha = 0.6f),
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            Icon(Icons.Default.UnfoldMore, contentDescription = null, tint = valueColor, modifier = Modifier.size(16.dp))
         }
     }
 }
 
 @Composable
-fun AzadiValueRow(label: String, value: String, modifier: Modifier = Modifier) {
+fun AzadiValueRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    tint: Color = AppColors.TintGray,
+    monospace: Boolean = false
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color.White, fontSize = 16.sp)
-        Text(value, color = AppColors.SubtitleText, fontSize = 16.sp)
+        AzadiRowLabel(title = label, icon = icon, tint = tint)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            value,
+            color = AppColors.SubtitleText,
+            fontSize = 16.sp,
+            fontFamily = if (monospace) FontFamily.Monospace else null,
+            maxLines = 1
+        )
     }
 }
 
@@ -137,24 +211,26 @@ fun AzadiNavRow(
     subtitle: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    testTag: String? = null
+    testTag: String? = null,
+    icon: ImageVector? = null,
+    tint: Color = AppColors.TintGray
 ) {
     Row(
         modifier = modifier
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 16.sp)
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(subtitle, color = AppColors.SubtitleText, fontSize = 13.sp, lineHeight = 18.sp)
-            }
-        }
-        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AppColors.SubtitleText)
+        AzadiRowLabel(title = title, icon = icon, tint = tint, subtitle = subtitle)
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = AppColors.SubtitleText.copy(alpha = 0.6f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -178,19 +254,22 @@ fun AzadiCopyRow(label: String, value: String, onCopy: () -> Unit) {
 @Composable
 fun AzadiActionLink(
     text: String,
-    color: Color = AzadiActionBlue,
+    color: Color = Color.White,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    testTag: String? = null
+    testTag: String? = null,
+    icon: ImageVector? = null,
+    tint: Color = AzadiActionBlue
 ) {
-    TextButton(
-        onClick = onClick,
+    Row(
         modifier = modifier
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, color = color, fontSize = 16.sp, modifier = Modifier.fillMaxWidth())
+        AzadiRowLabel(title = text, icon = icon, tint = tint, titleColor = if (icon == null && color == Color.White) AzadiActionBlue else color)
     }
 }
 

@@ -28,21 +28,23 @@ object LegalNoticesCatalog {
             sourceUrl = "https://github.com/azaditunnel/psiphon-tunnel-core",
             description = "Tunnel client core used by the VPN service (pinned fork/build)."
         ),
+        // Same entry as iOS ("shiro-reference"); the repository URL is the Android one.
         OpenSourceComponent(
-            id = "azadi-reference",
-            name = "Azadi Tunnel reference implementation",
+            id = "shiro-reference",
+            name = "Shiro Khorshid reference implementation",
             license = "See upstream repositories",
             sourceUrl = "https://github.com/azaditunnel/azaditunnel-android",
             description = "Transport, CDN fronting, and Conduit behavior referenced for parity.",
             licenseNeedsVerification = true
         ),
+        // Android only: the bundled native tun2socks is BadVPN's (app/src/main/jni/badvpn, see its
+        // COPYING file), not the Swift package that iOS links.
         OpenSourceComponent(
             id = "tun2socks",
-            name = "tun2socks",
-            license = "License: needs verification",
-            sourceUrl = "https://github.com/zhuhaow/tun2socks",
-            description = "Forwards packet tunnel traffic to the local Psiphon SOCKS proxy.",
-            licenseNeedsVerification = true
+            name = "tun2socks (BadVPN)",
+            license = "BSD 3-Clause License",
+            sourceUrl = "https://github.com/ambrop72/badvpn",
+            description = "Forwards packet tunnel traffic to the local Psiphon SOCKS proxy."
         ),
         OpenSourceComponent(
             id = "geolite2-country",
@@ -51,6 +53,13 @@ object LegalNoticesCatalog {
             sourceUrl = "https://dev.maxmind.com/geoip/geolite2-free-geolocation-data",
             description = "Optional GeoIP database for Conduit country filtering when bundled.",
             licenseNeedsVerification = true
+        ),
+        OpenSourceComponent(
+            id = "grand-hotel-font",
+            name = "Grand Hotel font (Astigmatic)",
+            license = "SIL Open Font License 1.1",
+            sourceUrl = "https://github.com/google/fonts/tree/main/ofl/grandhotel",
+            description = "Typeface used for the AzadiTunnel wordmark."
         )
     )
 

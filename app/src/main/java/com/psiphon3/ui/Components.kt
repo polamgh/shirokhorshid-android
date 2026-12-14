@@ -10,15 +10,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,10 +39,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.psiphon3.R
@@ -69,15 +67,18 @@ fun regionDisplayName(regionCode: String): String {
 
 @Composable
 fun IranFlagStripe(modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(3.dp)
-            .clip(RoundedCornerShape(50))
-    ) {
-        Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranGreen))
-        Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranWhite))
-        Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranRed))
+    // The flag order (green, white, red) does not mirror in right-to-left layouts.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+        ) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranGreen))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranWhite))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(AppColors.IranRed))
+        }
     }
 }
 
@@ -87,512 +88,23 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val fill = if (elevated) AppColors.CardBackgroundElevated else AppColors.CardBackground
+    // iOS grouped-list row background: translucent white on the navy surface.
+    val fill = if (elevated) AppColors.CardBackgroundElevated else AppColors.RowBackground
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (elevated) 8.dp else 4.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = Color.Black.copy(alpha = 0.45f),
-                spotColor = Color.Black.copy(alpha = 0.35f)
-            )
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(fill)
-            .padding(6.dp),
+            .padding(vertical = 4.dp),
         content = content
     )
-}
-
-@Composable
-fun ConnectPowerButton(
-    status: VpnConnectionStatus,
-    isEnabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val haptic = LocalHapticFeedback.current
-    
-    val targetAccent = when (status) {
-        VpnConnectionStatus.CONNECTED -> AppColors.GlowGreen
-        VpnConnectionStatus.CONNECTING, VpnConnectionStatus.WAITING_FOR_NETWORK -> AppColors.IranWhite
-        VpnConnectionStatus.WAITING -> AppColors.SubtitleText
-        VpnConnectionStatus.ERROR -> AppColors.IranRed
-        VpnConnectionStatus.DISCONNECTED -> AppColors.IranRed
-    }
-    val accent by animateColorAsState(targetAccent, label = "accentColor")
-
-    val targetGradientTop = when (status) {
-        VpnConnectionStatus.CONNECTED -> Color(0xFF34C759)
-        VpnConnectionStatus.CONNECTING, VpnConnectionStatus.WAITING_FOR_NETWORK -> Color(0xFFE5E5EA)
-        else -> Color(0xFFE53935)
-    }
-    val targetGradientBottom = when (status) {
-        VpnConnectionStatus.CONNECTED -> Color(0xFF248A3D)
-        VpnConnectionStatus.CONNECTING, VpnConnectionStatus.WAITING_FOR_NETWORK -> Color(0xFFAEAEB2)
-        else -> Color(0xFFB71C1C)
-    }
-    
-    val gradTop by animateColorAsState(targetGradientTop, label = "gradTop")
-    val gradBottom by animateColorAsState(targetGradientBottom, label = "gradBottom")
-    val gradient = Brush.linearGradient(colors = listOf(gradTop, gradBottom))
-
-    val actionLabel = when (status) {
-        VpnConnectionStatus.CONNECTED -> stringResource(R.string.dashboard_action_disconnect)
-        VpnConnectionStatus.CONNECTING, VpnConnectionStatus.WAITING_FOR_NETWORK ->
-            stringResource(R.string.dashboard_connecting)
-        else -> stringResource(R.string.dashboard_action_connect)
-    }
-
-    val isBusy = status == VpnConnectionStatus.CONNECTING ||
-            status == VpnConnectionStatus.WAITING_FOR_NETWORK
-
-    val infiniteTransition = rememberInfiniteTransition(label = "powerButton")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
-    val spin by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1050, easing = LinearEasing)
-        ),
-        label = "spin"
-    )
-
-    // Shimmer effect offset
-    val shimmerTranslate by infiniteTransition.animateFloat(
-        initialValue = -300f,
-        targetValue = 600f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer"
-    )
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && isEnabled) 0.92f else 1f,
-        animationSpec = spring(stiffness = 520f, dampingRatio = 0.72f),
-        label = "pressScale"
-    )
-
-    val iconScale by animateFloatAsState(
-        targetValue = if (isBusy) 0.85f else 1f,
-        animationSpec = spring(stiffness = 300f, dampingRatio = 0.6f),
-        label = "iconScale"
-    )
-
-    var previousStatus by remember { mutableStateOf(status) }
-    LaunchedEffect(status) {
-        if (previousStatus != status) {
-            if (status == VpnConnectionStatus.CONNECTED || status == VpnConnectionStatus.DISCONNECTED) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            }
-            previousStatus = status
-        }
-    }
-
-    // Decorative rings only — no click/ripple on the outer area.
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .size(180.dp)
-            .alpha(if (isEnabled) 1f else 0.42f)
-    ) {
-        if (status == VpnConnectionStatus.CONNECTED) {
-            // Connected pulsing halos
-            listOf(164, 150, 136).forEachIndexed { index, size ->
-                val baseAlpha = 0.14f - index * 0.03f
-                val animatedAlpha = baseAlpha + (pulse * 0.06f)
-                Box(
-                    modifier = Modifier
-                        .size((size + pulse * 10).dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    AppColors.GlowGreen.copy(alpha = animatedAlpha),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size((160 + pulse * 12).dp)
-                    .clip(CircleShape)
-                    .border(
-                        1.2.dp,
-                        AppColors.GlowGreen.copy(alpha = 0.18f + pulse * 0.22f),
-                        CircleShape
-                    )
-            )
-        } else if (status == VpnConnectionStatus.DISCONNECTED) {
-            // Disconnected slow breathing
-            listOf(164, 150, 136).forEachIndexed { index, size ->
-                val baseAlpha = 0.10f - index * 0.025f
-                val animatedAlpha = baseAlpha + (pulse * 0.04f)
-                Box(
-                    modifier = Modifier
-                        .size(size.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    AppColors.IranRed.copy(alpha = animatedAlpha),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size((160 + pulse * 8).dp)
-                    .clip(CircleShape)
-                    .border(
-                        1.2.dp,
-                        AppColors.IranRed.copy(alpha = 0.12f + pulse * 0.14f),
-                        CircleShape
-                    )
-            )
-        } else if (isBusy) {
-            // Pulsing halo for connecting state
-            listOf(174, 160, 146).forEachIndexed { index, size ->
-                Box(
-                    modifier = Modifier
-                        .size(size.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.15f - index * 0.04f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size((166 + pulse * 12).dp)
-                    .clip(CircleShape)
-                    .border(
-                        1.dp,
-                        Color.White.copy(alpha = 0.12f + pulse * 0.18f),
-                        CircleShape
-                    )
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(150.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            accent.copy(
-                                alpha = when (status) {
-                                    VpnConnectionStatus.CONNECTED -> 0.35f
-                                    VpnConnectionStatus.DISCONNECTED -> 0.28f
-                                    else -> 0.12f
-                                }
-                            ),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
-
-        if (isBusy) {
-            Canvas(modifier = Modifier.size(130.dp)) {
-                val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(
-                    color = AppColors.GlowGreen.copy(alpha = 0.85f),
-                    startAngle = spin,
-                    sweepAngle = 95f,
-                    useCenter = false,
-                    style = stroke,
-                    topLeft = Offset(6.dp.toPx(), 6.dp.toPx()),
-                    size = Size(size.width - 12.dp.toPx(), size.height - 12.dp.toPx())
-                )
-            }
-        }
-
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .scale(pressScale)
-                .size(116.dp)
-                .shadow(16.dp, CircleShape, ambientColor = accent.copy(alpha = 0.45f), spotColor = accent.copy(alpha = 0.55f))
-                .clip(CircleShape)
-                .background(gradient)
-                .border(
-                    1.2.dp,
-                    Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.55f),
-                            Color.White.copy(alpha = 0.08f)
-                        )
-                    ),
-                    CircleShape
-                )
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    enabled = isEnabled,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                )
-        ) {
-            // Surface Shimmer (diagonal sweep)
-            if (status == VpnConnectionStatus.CONNECTED) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0f),
-                            Color.White.copy(alpha = 0.25f),
-                            Color.White.copy(alpha = 0f)
-                        ),
-                        start = Offset(shimmerTranslate, shimmerTranslate),
-                        end = Offset(shimmerTranslate + 100f, shimmerTranslate + 100f)
-                    )
-                    drawRect(brush = brush)
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.scale(iconScale)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PowerSettingsNew,
-                    contentDescription = stringResource(R.string.dashboard_toggle_vpn),
-                    tint = Color.White,
-                    modifier = Modifier.size(if (isBusy) 32.dp else 36.dp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = actionLabel,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.3.sp,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun TrafficStatCard(
-    title: String,
-    value: String,
-    icon: ImageVector,
-    iconBackground: Color,
-    modifier: Modifier = Modifier
-) {
-    GlassCard(modifier = modifier) {
-        Column(modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(iconBackground.copy(alpha = 0.22f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = iconBackground, modifier = Modifier.size(16.dp))
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(title, color = AppColors.SubtitleText, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(value, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun RegionPickerSheet(
-    selectedRegionCode: String,
-    onRegionSelected: (String) -> Unit,
-    onDismiss: () -> Unit,
-    regionCodes: List<String>? = null
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val regions = remember(regionCodes) {
-        val codes = regionCodes ?: com.psiphon3.azadi.PsiphonRegionList.allSupported
-        codes.mapNotNull { code -> ALL_REGIONS.find { it.code == code } }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF1C1C1E)
-    ) {
-        Text(
-            text = stringResource(R.string.dashboard_region),
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-        )
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp)
-        ) {
-            items(regions) { region ->
-                val isSelected = region.code == selectedRegionCode
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onRegionSelected(region.code)
-                            onDismiss()
-                        }
-                        .background(
-                            if (isSelected) AppColors.IranGreen.copy(alpha = 0.15f) else Color.Transparent
-                        )
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(id = region.flagResId),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(
-                        text = stringResource(id = region.nameResId),
-                        color = Color.White,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = 16.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun LocationCard(
-    selectedRegionCode: String,
-    connectedLocationLine: String?,
-    regionHintLine: String?,
-    publicIp: String,
-    onRegionClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val currentRegion = ALL_REGIONS.find { it.code == selectedRegionCode } ?: ALL_REGIONS.first()
-
-    GlassCard(modifier = modifier) {
-        Row(verticalAlignment = Alignment.Top) {
-            Icon(
-                imageVector = Icons.Default.Public,
-                contentDescription = null,
-                tint = AppColors.GlowGreen,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.dashboard_region),
-                    color = AppColors.SubtitleText,
-                    fontSize = 12.sp
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRegionClick)
-                        .padding(vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(id = currentRegion.flagResId),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(id = currentRegion.nameResId),
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        Icons.Default.UnfoldMore,
-                        contentDescription = null,
-                        tint = AppColors.GlowGreen,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                val subtitle = connectedLocationLine ?: regionHintLine
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = subtitle,
-                        color = if (connectedLocationLine != null) AppColors.GlowGreen else AppColors.SubtitleText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                HorizontalDivider(
-                    color = AppColors.CardStroke,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.dashboard_public_ip),
-                        color = AppColors.SubtitleText,
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        text = publicIp,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable
 fun AzadiFloatingBottomNav(
     selectedTab: Int,
     onVpnClick: () -> Unit,
+    onStatsClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -609,10 +121,10 @@ fun AzadiFloatingBottomNav(
                 .height(49.dp)
                 .shadow(8.dp, RoundedCornerShape(22.dp), ambientColor = Color.Black.copy(0.45f))
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF1C1C1E).copy(alpha = 0.94f))
+                .background(Color(0xFF1A2130).copy(alpha = 0.96f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = 0.28f),
+                    color = Color.White.copy(alpha = 0.18f),
                     shape = RoundedCornerShape(22.dp)
                 )
                 .padding(horizontal = 3.dp, vertical = 3.dp),
@@ -622,14 +134,21 @@ fun AzadiFloatingBottomNav(
             BottomNavItem(
                 selected = selectedTab == 0,
                 icon = Icons.Default.Security,
-                label = stringResource(R.string.dashboard_tab_vpn),
+                label = stringResource(R.string.ios_tab_vpn),
                 selectedColor = AppColors.NavBlue,
                 onClick = onVpnClick
             )
             BottomNavItem(
                 selected = selectedTab == 1,
+                icon = Icons.Default.Insights,
+                label = stringResource(R.string.ios_tab_stats),
+                selectedColor = AppColors.NavBlue,
+                onClick = onStatsClick
+            )
+            BottomNavItem(
+                selected = selectedTab == 2,
                 icon = Icons.Default.Settings,
-                label = stringResource(R.string.azadi_tab_settings),
+                label = stringResource(R.string.ios_tab_settings),
                 selectedColor = AppColors.NavBlue,
                 onClick = onSettingsClick
             )
@@ -708,6 +227,8 @@ val ALL_REGIONS = listOf(
     RegionItem("ID", R.string.region_name_id, R.drawable.flag_id),
     RegionItem("IE", R.string.region_name_ie, R.drawable.flag_ie),
     RegionItem("IN", R.string.region_name_in, R.drawable.flag_in),
+    // No bundled flag image for Iran: the region picker draws flags as emoji, so this drawable is only a placeholder.
+    RegionItem("IR", R.string.region_name_ir, R.drawable.flag_any),
     RegionItem("IS", R.string.region_name_is, R.drawable.flag_is),
     RegionItem("IT", R.string.region_name_it, R.drawable.flag_it),
     RegionItem("JP", R.string.region_name_jp, R.drawable.flag_jp),
@@ -732,3 +253,18 @@ val ALL_REGIONS = listOf(
     RegionItem("US", R.string.region_name_us, R.drawable.flag_us),
     RegionItem("ZA", R.string.region_name_za, R.drawable.flag_za)
 )
+
+/** iOS `SettingsIconTile`: a 30dp rounded gradient tile with a white glyph. */
+@Composable
+fun AzadiIconTile(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(30.dp)
+            .shadow(3.dp, RoundedCornerShape(8.dp), ambientColor = tint, spotColor = tint)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Brush.verticalGradient(listOf(tint.copy(alpha = 0.92f), tint))),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+    }
+}
